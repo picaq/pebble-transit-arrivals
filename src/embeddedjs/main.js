@@ -24,7 +24,7 @@ import Poco from "commodetto/Poco";
 import Button from "pebble/button";
 import Timer from "timer";
 import protocol from "./protocol";
-import { savePin, loadPin, clearPin } from "./pinned";
+import { savePin, loadPin, clearPin, saveRows, loadRows } from "./pinned";
 
 // NOTE ON CODE SIZE: this module's compiled bytecode loads into the same
 // 32 KB XS arena as the runtime heap (playbook §B) — keep the watch side
@@ -309,6 +309,10 @@ const HINT_PINNED = "Pinned · Back+Up to exit";
 // you know which app you opened, and this is the one thing about the list
 // that is not what it appears to be.
 const FIX_PREFIX = "Location ";
+// Header while the list on screen came from watch storage rather than the
+// phone. The distances in it were computed when it was saved, so the age is
+// stated rather than left to be assumed.
+const SAVED_PREFIX = "Saved list ";
 const FIX_SUFFIX = "m old";
 
 /* ----------------------------------------------------------------- state */
@@ -362,6 +366,10 @@ const state = {
                               // others DIM (dimming the rest, rather than
                               // highlighting one, keeps the row you care about
                               // rendered exactly as you were already reading it)
+  listText: "",               // precomputed header for a list restored from
+                              // watch storage ("Saved list · Nm"); "" once a
+                              // live list replaces it. Precomputed because
+                              // draw() allocates nothing
   fixText: "",                // precomputed "Last known location · Nm" LIST
                               // footer when the phone had no live GPS fix;
                               // "" when the fix was live (off the draw path)
@@ -597,7 +605,8 @@ function draw() {
 
   if (state.mode === MODE_LIST) {
     fitVisibleRows(); // no-op once the visible rows are fitted
-    drawHeader(state.fixText || "Transit Minute", state.listRefreshing);
+    drawHeader(state.listText || state.fixText || "Transit Minute",
+               state.listRefreshing);
     if (!state.rows.length) {
       render.drawText(state.status, fontSub, GRAY, 8, HEADER_H + 12);
     } else {
@@ -889,7 +898,7 @@ function fetchNearby(fresh) {
   state.nearbyPending = true;
   if (state.rows.length) {
     state.listRefreshing = true;
-    drawHeaderBusy(state.fixText || "Transit Minute");
+    drawHeaderBusy(state.listText || state.fixText || "Transit Minute");
   } else {
     state.status = "Finding stops…";
     draw();
@@ -906,7 +915,13 @@ function fetchNearby(fresh) {
       state.fixText = resp.fix ? FIX_PREFIX + resp.fix + FIX_SUFFIX : "";
       setRowsFromResponse(resp.rows || []);
       state.status = state.rows.length ? "" : "No stops nearby";
+      state.listText = "";          // this list is current, not a saved one
       draw();
+      // Persist for a launch with no phone. DEFERRED by a tick rather than
+      // written here: this runs immediately after the rows parse, when chunk
+      // headroom is at its tightest, and stringifying the list is itself a
+      // ~700 B allocation. One tick lets the parse temporaries go first.
+      if (state.rows.length) Timer.set(() => saveRows(state.rows), 0);
       // Revalidate the instant list — DEFERRED, not immediately: the fresh
       // response used to land ~1 s after boot and parse beside the stale
       // rows (and the arrivals of whatever stop the user had already
@@ -1337,7 +1352,12 @@ function closeArrivals() {
   // the list is first wanted, and a stop pinned for the commute is often the
   // only screen looked at, so a boot-time fetch would spend a request on a
   // list that is never opened.
-  if (!state.rows.length && !state.nearbyPending) fetchNearby(false);
+  // Also refresh a list that came out of storage (state.listText): it is
+  // frozen at whatever it was when saved, so landing back on it is exactly
+  // the moment to ask for the current one.
+  if ((!state.rows.length || state.listText) && !state.nearbyPending) {
+    fetchNearby(false);
+  }
 }
 
 /* --------------------------------------------------------------- buttons */
@@ -1534,6 +1554,16 @@ state.status = watch.connected.app ? "Connecting…" : "Waiting for phone…";
 // Read exactly here, once, while the arena is emptiest and a JSON.parse is at
 // its cheapest (playbook §B). The blob is a few hundred bytes against the
 // 1.2–1.6 KB of free chunk a rows response needs.
+// The last list this watch saw, restored before the phone is asked anything.
+// With Bluetooth off the phone cannot answer at all, so without this the list
+// screen was simply empty — the pinned stop was remembered and nothing else.
+const saved = loadRows();
+if (saved) {
+  setRowsFromResponse(saved.rows);
+  state.status = "";
+  state.listText = SAVED_PREFIX + saved.ageMin + FIX_SUFFIX;
+}
+
 const pin = loadPin();
 if (pin && pin.arrivals.length) {
   state.pinned = true;

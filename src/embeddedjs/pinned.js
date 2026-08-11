@@ -88,3 +88,69 @@ export function clearPin() {
     // A failed removal just means the next boot opens on a stop you left.
   }
 }
+
+/* --------------------------------------------------- the last stop list */
+
+// The rows only ever existed on the phone, so with Bluetooth off the list came
+// back EMPTY — the app remembered the stop you pinned and nothing else, which
+// made "works when the phone is dead" true of one screen and false of the one
+// you land on. The phone's own remembered-location fallback cannot help here:
+// it lives on the phone, and with the link down the phone is not reachable at
+// all. It rescues GPS being off, not the link being down.
+//
+// So the watch keeps its own copy. Distances and subtitles are frozen at the
+// moment they were computed, which is exactly why the age is shown rather than
+// hidden — this is the list as it was, not the list as it is.
+const ROWS_KEY = "rows.v1";
+// Deliberately below the phone's 14-row page. Every row is two strings, and
+// this whole blob is stringified and parsed on a 32 KB arena that a rows
+// response already needs 1.2–1.6 KB of free chunk to parse. Eight rows is
+// more than a screenful and keeps the blob near 700 B. Raise it only against
+// the §F instrumentation on hardware.
+const ROWS_MAX = 8;
+
+// Positional arrays, same reasoning as the pinned record: this string is
+// parsed on the tiny arena.
+//   { t: savedAtMs, r: [[agency, code, name, sub, fav, dim], …] }
+export function saveRows(rows) {
+  const r = [];
+  for (let i = 0; i < rows.length && r.length < ROWS_MAX; i++) {
+    const x = rows[i];
+    r.push([x.agency, x.code, x.name, x.sub, x.fav ? 1 : 0, x.dim ? 1 : 0]);
+  }
+  if (!r.length) return;
+  try {
+    localStorage.setItem(ROWS_KEY, JSON.stringify({ t: Date.now(), r: r }));
+  } catch (e) {
+    // Nothing to do: the app simply opens on an empty list next time, which is
+    // where it was before this existed.
+  }
+}
+
+// Returns { rows, ageMin } shaped as setRowsFromResponse leaves them, or null.
+export function loadRows() {
+  let p;
+  try {
+    const raw = localStorage.getItem(ROWS_KEY);
+    if (!raw) return null;
+    p = JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+  if (!p || !p.r || !p.r.length) return null;
+  // Rebuilt in the PHONE'S WIRE SHAPE, not the display shape, so the restored
+  // list goes through setRowsFromResponse() exactly as a live response does —
+  // which is what keeps the pagination cursor, the retention trim and the
+  // fitted-text lifecycle in one place instead of two that can drift.
+  const rows = [];
+  for (const x of p.r) {
+    const r = { a: x[0], c: x[1], n: x[2], s: x[3] };
+    if (x[4]) r.f = 1;
+    if (x[5]) r.m = 1;
+    rows.push(r);
+  }
+  return {
+    rows: rows,
+    ageMin: Math.max(0, Math.round((Date.now() - (p.t || 0)) / 60000))
+  };
+}
