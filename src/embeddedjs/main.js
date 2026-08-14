@@ -1260,20 +1260,16 @@ function pinRoute() {
 // Leave from the LIST: a plain Back means "done", so it also takes the
 // launcher line away. Only worth a round trip when there is something to
 // take away — otherwise exit immediately, exactly as it always has.
+// Leave from the LIST. This does NOT unpin.
+//
+// It used to: quitting from the root cleared the record, back when a pin also
+// meant a launcher line that ought to stop when you were done. That gave the
+// app two different ways to unpin, and the second one was invisible — pin a
+// stop, wander back to the list, quit, and the pin was silently gone. There is
+// exactly ONE way to unpin now: Back on the stop screen, where the pin is
+// visible and the press is unambiguous.
 function exitApp() {
   if (state.pinPending) return;
-  // The stored record goes whether or not anything reached the launcher: any
-  // arrivals screen visited this session wrote one (rememberStop), and
-  // quitting from the root means the next launch should open on the list,
-  // the way it did before this feature existed.
-  if (state.lastStop) {
-    clearPin();
-    state.lastStop = null;
-  }
-  if (state.pinned) {
-    protocol.clearPin();    // fire and forget, as above
-    state.pinned = false;
-  }
   watch.exit();
 }
 

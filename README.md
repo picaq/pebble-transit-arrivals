@@ -228,7 +228,7 @@ foreground on the phone, or `pebble install` fails with
 | Up | Move selection (refresh nearby stops if already at top) | Scroll up (refresh if already at top); with a route cursor showing, move it to the previous route |
 | Down | Move selection (load more stops if already at the bottom) | Scroll down (load more arrivals at the bottom); with a cursor showing, move it to the next route. **Hold to show the cursor** |
 | Select | Open stop’s arrivals | ★ favorite the stop (hold to unfavorite). **With a cursor showing: pin that route** |
-| Back | Exit the app, clearing the pinned stop | Put the cursor away, or return to the stop list |
+| Back | Exit the app (the pinned stop is kept) | Put the cursor away, or return to the stop list |
 | **Back + Up together** | Exit the app, **keeping** the pinned stop | Exit the app, **keeping** the pinned stop |
 
 Two things are worth calling out because they are not guessable:
@@ -254,7 +254,8 @@ Then **press Select** to pin the one you want.
 Pinning remembers the stop on the watch itself, so opening the app takes you
 straight back to it, counting down. That works with the phone off, out of
 range, or out of battery, because the times are stored as real clock times
-rather than “4 minutes” — they stay right however long the watch sits, and
+rather than “4 minutes” — they stay right however long the watch sits,
+and
 stale ones simply drop off.
 
 **Back and Up together** leaves the app and keeps all of that. **A plain Back
