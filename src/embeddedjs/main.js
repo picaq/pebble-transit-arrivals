@@ -1065,6 +1065,20 @@ function openArrivals(stop) {
     state.offlineFallbackTimer = null;
   }
   state.arrivalsStatus = "Loading…";
+  // Opening the stop you pinned should show what you pinned, immediately —
+  // including with no phone, where the fetch below cannot answer at all.
+  // Boot already did this; reaching the same stop from the LIST did not, so
+  // offline it went blank and then failed. Live data replaces this the moment
+  // it lands, so there is no cost when the phone is there.
+  const held = loadPin();
+  if (held && held.stop.agency === stop.agency && held.stop.code === stop.code &&
+      held.arrivals.length) {
+    state.arrivalsAt = held.arrivalsAt;
+    state.arrivals = prepareArrivals(held.arrivals);
+    state.offline = true;
+    tickArrivals();
+    state.arrivalsStatus = state.arrivals.length ? "" : "No live data";
+  }
   draw();
   fetchArrivals();
   // Auto-refresh while this screen is open. 60 s keeps us well inside the
@@ -1179,7 +1193,14 @@ function fetchArrivals() {
         draw();
       } else {
         // Nothing to fall back to (first fetch of this stop failed offline).
-        state.arrivalsStatus = "Error: " + err.message;
+        // A dead link is not an error to report at the user: with Bluetooth
+        // off the screen used to settle on "No phone connection" and then,
+        // fifteen seconds later, replace it with "Error: timed out" — the same
+        // fact stated twice, the second time as a fault. Keep the plain
+        // statement and let a genuine API error keep the error wording.
+        state.arrivalsStatus = err.message === "timed out" || err.message === "busy"
+          ? "No phone connection"
+          : "Error: " + err.message;
         draw();
       }
     });
