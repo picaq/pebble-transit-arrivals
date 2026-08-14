@@ -152,7 +152,7 @@ changes belong on the phone, not the watch (thin-client rule).
 | Up | Move selection up; **at top: pull-to-refresh** — the list **stays on screen AND stays interactive** (scroll/select keep working; blocking input for the round trip was rejected as bad UX) with a “…” indicator after the header title while a `fresh:1` rebuild runs. The rows stay live until the response **arrives**, then are released in `protocol.onBeforeParse` — synchronously before the parse — so the parse still lands beside freed heap (a rows parse needs >1.6 KB of chunk — playbook §B ninth recurrence); the framebuffer shows the old rows for the few ms until the rebuild repaints. Refresh resets scroll to the top | Scroll up; **at top: manual refresh** — the arrivals **stay on screen, interactive, and ticking** (no freeze) with a “…” header while the request is out, exactly like the list; they are released in `protocol.onBeforeParse` only for a real data response, so a failed (offline) refresh keeps them and counts them down instead of erroring (see §7). With the route cursor showing, Up moves it instead, and at the **first** route it does nothing — a refresh there would fight the cursor rather than serve it |
 | Down | Move selection down; **at bottom: load more stops** — append the next page of farther stops (`fetchMore()` → phone `buildMoreRows`), up to `MAX_LIST_ROWS`=14 total, no refresh | Scroll down; **at bottom: load more arrival times** — raise the requested count (`state.arrLimit`, +`ARR_STEP` up to `ARR_MAX`=10), no refresh. **HOLD 0.5 s (`LONGPRESS_MS`): reveal the route cursor** — armed alongside the tap action rather than instead of it (the same shape as Select’s unfavorite), so a hold scrolls a row and then puts the cursor on it. With the cursor showing, Down moves it and scrolls only when it would leave the window. The screen is a readout by default: a cursor nobody asked for implies a choice that is not there |
 | Select | Open arrivals for highlighted stop | **Tap to ★ favorite; HOLD 0.5 s (`LONGPRESS_MS`) to unfavorite** — a stray tap on a starred stop does nothing (accidental unfavorites during fast use prompted this). The unfavorite fires **mid-hold at the threshold** (a `Timer` armed on press, cancelled by early release), so the footer hint flips while the button is still down; releasing early cancels. Toggles **visibility** only (never deletes) via a `fav` request to the **phone** (which owns the list). The request carries the state it wants (`w:1`/`w:0`, `protocol.setFav`), **not a flip** — it used to be a blind toggle of whatever the phone had stored, so a watch showing a stale ★ flag would *unstar* the stop the user was trying to star (see §8) |
-| Back | **Tap: exit app** (`exitApp()`) — and, since leaving from the root means done, it forgets the pinned stop too (`clearPin()`). To leave and KEEP it, use the chord | **Tap: put the route cursor away, or return to the list** if there is no cursor. Resolves on RELEASE, not on press — that is what leaves room for Up to join it and form the chord |
+| Back | **Tap: exit app** (`exitApp()`) — a bare `watch.exit()`. It does NOT unpin — having a second, invisible unpin (quitting from the root) silently threw pins away | **Tap: put the route cursor away, or return to the list** if there is no cursor. Resolves on RELEASE, not on press — that is what leaves room for Up to join it and form the chord |
 | **Back + Up together** | **Exit, KEEPING the pin** (`state.backHeld` + `state.upHeld`, checked before any per-screen handling; the releases that follow are swallowed via `state.chordFired`) | Same |
 
 Neither screen refreshes on **Down** anymore (it was a wasted API call): Down
@@ -389,15 +389,15 @@ rate-limit cache) the response is labelled with the usual offline footer.
 Nothing of ours runs once the app closes — pkjs dies with it and the
 watch VM dies. So the watch keeps its own record, `pin.v1` in
 `localStorage` (`pinned.js`): written on every Back off an arrivals screen
-(it is the most recently looked at stop either way) and cleared by a plain
-Back off the list, so deliberately quitting leaves nothing behind. Boot
+(it is the most recently looked at stop either way) and cleared only by Back on the
+stop screen, which is the one unambiguous place to unpin. Boot
 reads it before anything is asked of the phone, which is why the first
 frame is real minutes with no phone at all.
 
 The gestures (§6), after two failed designs. **Hold Down** reveals the
 route cursor; **Select** commits the route under it and pins it, staying in
 the app and handing Up/Down back to scrolling; **Back + Up together** leaves
-while keeping the pin; a plain **Back** off the list leaves and forgets it.
+while keeping the pin; a plain **Back** off the list just leaves, keeping it.
 
 Pinning by holding Back is gone and **cannot be made to work**. It was
 tried at 500 ms and again at 250 ms and neither fired on hardware: the
