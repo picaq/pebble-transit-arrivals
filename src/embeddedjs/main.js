@@ -1127,9 +1127,13 @@ function fetchArrivals() {
       if (state.arrivals.length) {
         state.offline = true;
         tickArrivals();
-      } else {
+      } else if (!state.offline) {
         state.arrivalsStatus = "No phone connection";
       }
+      // else: we DID have stored times and they have all passed. tickArrivals
+      // already said so ("No live data"), which is a different fact from
+      // having no connection and must not be overwritten by it — one means
+      // "nothing was saved", the other "what was saved has gone by".
       draw();
     }
   }, OFFLINE_FALLBACK_MS);
