@@ -275,6 +275,20 @@ const HINT_NOT_FAV = "Select to ★ favorite";
 // tick (see buildOfflineText), so the whole string is precomputed off the draw
 // path. DIR_SEP is the same " · " the list uses.
 const OFFLINE_PREFIX = "Offline" + DIR_SEP + "updated ";
+// A red mark in front of that footer. Gray 14 px text reads as one more hint
+// among the several this line cycles through, and on hardware the offline
+// state was easy to miss entirely — the times look exactly as authoritative
+// as live ones. Color is the only channel here that says "these may be
+// wrong" at a glance, so the mark carries it and the wording stays.
+// An ASCII "X" rather than ✕/❌: this is the system bitmap font, and a glyph
+// it lacks draws as tofu or nothing (CLAUDE.md §12 item 11 in spirit — an
+// invalid pair is checkable at build time, a missing glyph is not). Bold at
+// the same size, reusing fontAgency so no third Font object is allocated.
+const OFFLINE_MARK = "X";
+const OFFLINE_MARK_RED = render.makeColor(220, 30, 30);
+// Where the wording starts once the mark is in front of it. Measured here,
+// once, because draw() may not call getTextWidth on a constant string.
+const OFFLINE_TEXT_X = 6 + render.getTextWidth(OFFLINE_MARK + " ", fontAgency);
 // A response older than this was served from the phone's own store after a
 // failed 511 call, not fetched — so it gets the offline footer even though the
 // round trip succeeded. Comfortably above the phone's 45 s arrivals cache,
@@ -736,7 +750,8 @@ function draw() {
       render.drawText(state.selLocked ? HINT_PINNED : HINT_SELECTED,
                       fontSub, GRAY, 6, render.height - 18);
     } else if (state.offline) {
-      render.drawText(state.offlineText, fontSub, GRAY, 6, render.height - 18);
+      render.drawText(OFFLINE_MARK, fontAgency, OFFLINE_MARK_RED, 6, render.height - 18);
+      render.drawText(state.offlineText, fontSub, GRAY, OFFLINE_TEXT_X, render.height - 18);
     } else if (state.stop) {
       render.drawText(state.stopIsFav ? HINT_IS_FAV : HINT_NOT_FAV,
                       fontSub, GRAY, 6, render.height - 18);
