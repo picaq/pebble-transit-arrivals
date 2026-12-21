@@ -590,6 +590,11 @@ function buildStopInfoMap(agency, data, alias) {
   }
   if (!Array.isArray(visits)) visits = [visits];
   var map = {};
+  var newInfo = function (code) {
+    return agency === "CT" || schedule.hasScheduleFallback(agency, code)
+      ? { dirs: [], lines: [], liveTimes: [] }
+      : { dirs: [], lines: [] };
+  };
   for (var i = 0; i < visits.length; i++) {
     var v = visits[i];
     var mvj = v && v.MonitoredVehicleJourney;
@@ -599,17 +604,28 @@ function buildStopInfoMap(agency, data, alias) {
     if (!ref) continue;
     var dir = String(mvj.DirectionRef || "");
     var line = lineToken(agency, mvj.LineRef);
+    var call = mvj.MonitoredCall || {};
+    var expected = call.ExpectedArrivalTime || call.ExpectedDepartureTime;
+    var inaccurate = call.PredictionInaccurate === true ||
+      String(call.PredictionInaccurate).toLowerCase() === "true";
+    var liveMs = expected && !inaccurate ? Date.parse(expected) : NaN;
     var code = ref;
     if (SPLIT_BY_DIRECTION[agency]) {
       var base = (alias && alias[ref]) || ref;
       code = dir ? base + DIR_CODE_SEP + dir : base;
-      var pe = map[ref] || (map[ref] = { dirs: [], lines: [] });
+      var pe = map[ref] || (map[ref] = newInfo(ref));
       if (dir && pe.dirs.indexOf(dir) < 0) pe.dirs.push(dir);
       if (line && pe.lines.indexOf(line) < 0) pe.lines.push(line);
+      if (pe.liveTimes && isFinite(liveMs) && pe.liveTimes.indexOf(liveMs) < 0) {
+        pe.liveTimes.push(liveMs);
+      }
     }
-    var e = map[code] || (map[code] = { dirs: [], lines: [] });
+    var e = map[code] || (map[code] = newInfo(code));
     if (dir && e.dirs.indexOf(dir) < 0) e.dirs.push(dir);
     if (line && e.lines.indexOf(line) < 0) e.lines.push(line);
+    if (e.liveTimes && isFinite(liveMs) && e.liveTimes.indexOf(liveMs) < 0) {
+      e.liveTimes.push(liveMs);
+    }
   }
   return map;
 }
@@ -649,21 +665,42 @@ function downloadStopInfo(agency, apiKey, cb) {
 }
 
 function getStopInfo(agency, apiKey, cb) {
+  var hasScheduleFallbacks = schedule.fallbackStopCodes(agency).length > 0;
   function withScheduleStops(map) {
-    if (agency !== "CT") return map;
+    var stopCodes = schedule.fallbackStopCodes(agency);
+    if (!stopCodes.length) return map;
     var merged = {};
     map = map || {};
-    for (var code in map) merged[code] = map[code];
     var now = Date.now();
-    for (var stopCode in schedule.data.ct) {
-      if (!merged[stopCode] && schedule.getArrivals("CT", stopCode, now, 1).length) {
+    var horizon = schedule.scheduleLookaheadMs;
+    for (var code in map) {
+      var old = map[code] || {};
+      if (!schedule.hasScheduleFallback(agency, code)) {
+        merged[code] = old;
+        continue;
+      }
+      var live = old.liveTimes || [];
+      var hasLive = false;
+      for (var i = 0; i < live.length; i++) {
+        if (live[i] >= now - 60000 && live[i] <= now + horizon) {
+          hasLive = true;
+          break;
+        }
+      }
+      if (hasLive || schedule.hasArrivalsWithin(agency, code, now, horizon)) {
+        merged[code] = old;
+      }
+    }
+    for (var i = 0; i < stopCodes.length; i++) {
+      var stopCode = stopCodes[i];
+      if (!merged[stopCode] && schedule.hasArrivalsWithin(agency, stopCode, now, horizon)) {
         merged[stopCode] = { dirs: [], lines: [] };
       }
     }
     return merged;
   }
   function done(err, map) {
-    if (agency === "CT" && err) return cb(null, withScheduleStops({}));
+    if (hasScheduleFallbacks && err) return cb(null, withScheduleStops({}));
     if (err) return cb(err);
     cb(null, withScheduleStops(map));
   }
@@ -911,6 +948,8 @@ function serveArrivals(list) {
     };
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
     if (list[i].s) a.s = 1;
+    if (list[i].t) a.t = list[i].t;
+    if (list[i].q) a.q = list[i].q;
     out.push(a);
   }
   out.sort(function (a, b) { return a.min - b.min; });
@@ -960,32 +999,41 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
   limit = Math.max(1, Math.min(MAX_ARRIVALS, limit || 6));
   var cacheKey = agency + ":" + stopCode;
   var cached = anyArrivalsCache(cacheKey);
+  var hasSchedule = schedule.hasScheduleFallback(agency, stopCode);
   // Reuse the cache only if it holds at least as many as now requested (a
   // "load more" asks for more than the last fetch stored).
   if (cached && Date.now() - cached.ts < ARRIVALS_TTL_MS && cached.lim >= limit) {
     var cachedServed = serveArrivals(cached.list);
-    if (cachedServed.length || agency !== "CT") {
+    var cachedHasTrainNumbers = cachedServed.every(function (a) { return !!a.t; });
+    if (cachedServed.length && (agency !== "CT" || cachedHasTrainNumbers)) {
       return cb(null, cachedServed, cached.ts);
     }
-    var cachedSchedule = schedule.getArrivals("CT", stopCode, Date.now(), limit);
-    return cb(null, serveArrivals(cachedSchedule), Date.now());
+    if (hasSchedule) {
+      var cachedSchedule = schedule.getArrivals(agency, stopCode, Date.now(), limit);
+      if (cachedSchedule.length) {
+        return cb(null, serveArrivals(cachedSchedule), Date.now());
+      }
+    }
+    if (agency !== "CT" && !hasSchedule) return cb(null, cachedServed, cached.ts);
   }
 
   // Whatever we end up with, `cached` is the floor: if the network is gone
   // or 511 is unhappy, stale predictions beat no predictions.
   function fallback(err) {
+    var cachedServed = [];
     if (cached) {
-      var served = serveArrivals(cached.list);
-      if (served.length) {
+      cachedServed = serveArrivals(cached.list);
+      var cachedHasTrainNumbers = cachedServed.every(function (a) { return !!a.t; });
+      if (cachedServed.length && (agency !== "CT" || cachedHasTrainNumbers)) {
         console.log("511: " + err.message + " — serving arrivals from " +
           Math.round((Date.now() - cached.ts) / 1000) + "s ago");
-        return cb(null, served, cached.ts);
+        return cb(null, cachedServed, cached.ts);
       }
     }
-    var scheduled = agency === "CT"
-      ? schedule.getArrivals("CT", stopCode, Date.now(), limit)
-      : [];
+    var scheduled = hasSchedule
+      ? schedule.getArrivals(agency, stopCode, Date.now(), limit) : [];
     if (scheduled.length) return cb(null, serveArrivals(scheduled), Date.now());
+    if (cachedServed.length) return cb(null, cachedServed, cached.ts);
     cb(err);
   }
 
@@ -1022,9 +1070,15 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       if (wantDir && String(mvj.DirectionRef || "") !== wantDir) continue;
       var call = mvj.MonitoredCall || {};
       var expected = call.ExpectedArrivalTime || call.ExpectedDepartureTime;
-      var when = expected || call.AimedArrivalTime || call.AimedDepartureTime;
+      var aimed = call.AimedArrivalTime || call.AimedDepartureTime;
+      var inaccurate = call.PredictionInaccurate === true ||
+        String(call.PredictionInaccurate).toLowerCase() === "true";
+      var reliable = !!expected && !inaccurate;
+      var when = reliable ? expected : (aimed || expected);
       if (!when) continue;
-      var ms = Date.parse(when) - now;
+      var whenMs = Date.parse(when);
+      if (!isFinite(whenMs)) continue;
+      var ms = whenMs - now;
       if (ms < -60000) continue; // already gone
       // Name the train. Caltrain's LineRef is a service pattern ("Local
       // Weekday"), so it is tokenized (lineToken). BART's carries a direction
@@ -1046,9 +1100,34 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
           : mvj.DestinationName),
         when: now + ms
       };
-      var inaccurate = call.PredictionInaccurate === true ||
-        String(call.PredictionInaccurate).toLowerCase() === "true";
-      if (agency === "CT" && (!expected || inaccurate)) entry.s = 1;
+      if (agency === "CT") {
+        var tripRef = mvj.FramedVehicleJourneyRef;
+        if (Array.isArray(tripRef)) tripRef = tripRef[0];
+        var tripId = tripRef && typeof tripRef === "object"
+          ? tripRef.DatedVehicleJourneyRef : tripRef;
+        if (Array.isArray(tripId)) tripId = tripId[0];
+        var trainNo = schedule.caltrainTrainNumber(tripId);
+        if (!trainNo && aimed) {
+          trainNo = schedule.caltrainTrainNumberAtTime(stopCode, aimed);
+        }
+        if (trainNo) entry.t = trainNo;
+        if (!reliable) entry.s = 1;
+        if (reliable && aimed) {
+          var scheduleMs = Date.parse(aimed);
+          if (isFinite(scheduleMs) && Math.abs(scheduleMs - whenMs) > 120000) {
+            entry.q = scheduleMs;
+          }
+        }
+      }
+      if (agency === "SM" && reliable) {
+        var busScheduleMs = aimed ? Date.parse(aimed) :
+          schedule.nearestScheduledTime(agency, stopCode, whenMs);
+        if (busScheduleMs !== null && isFinite(busScheduleMs) &&
+            Math.abs(busScheduleMs - whenMs) > 120000) {
+          entry.q = busScheduleMs;
+        }
+      }
+      if (agency === "SM" && !reliable) entry.s = 1;
       if (agency === "BA") {
         // Color-named BART lines keep their full name on the arrivals screen
         // but carry a matching color code the watch maps to its palette
@@ -1065,8 +1144,8 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
     var entry = { ts: now, lim: limit, list: list };
     fullArrivalsCache[cacheKey] = entry;
     if (list.length || !cached) saveArrivalsDisk(cacheKey, entry);
-    if (!list.length && agency === "CT") {
-      var scheduled = schedule.getArrivals("CT", stopCode, now, limit);
+    if (!list.length && hasSchedule) {
+      var scheduled = schedule.getArrivals(agency, stopCode, now, limit);
       if (scheduled.length) return cb(null, serveArrivals(scheduled), now);
     }
     cb(null, serveArrivals(list), now);

@@ -4,6 +4,7 @@ var RTPI_BASE = "https://peninsulashuttles.com/api/rtpi?path=";
 var RTPI_CACHE_PREFIX = "rtpi.stops.v1.";
 var RTPI_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 var RTPI_TIMEOUT_MS = 4000;
+var COMMUTE_SEARCH_RADIUS_M = 50000;
 var rtpiMaps = {};
 var rtpiPending = {};
 
@@ -153,15 +154,20 @@ function findNearbyStops(lat, lon, settings, cb) {
   var agencies = settings.agencies.filter(function (agency) {
     return agency === "HCC" || agency === "FCC";
   });
+  var radiusM = Math.max(Number(settings.radiusM) || 0,
+    COMMUTE_SEARCH_RADIUS_M);
   var results = [];
   agencies.forEach(function (agency) {
-    schedules.commuteStops(agency).forEach(function (stop) {
-      var d = distanceM(lat, lon, stop[2], stop[3]);
-      if (d <= settings.radiusM) {
+    schedules.commuteDisplayStops(agency).forEach(function (stop) {
+      var d = Infinity;
+      stop.places.forEach(function (place) {
+        d = Math.min(d, distanceM(lat, lon, place.lat, place.lon));
+      });
+      if (d <= radiusM) {
         results.push({
           agency: agency,
-          code: stop[0],
-          name: stop[1],
+          code: stop.code,
+          name: stop.name,
           dist: Math.round(d),
           eff: Math.round(d)
         });
@@ -172,57 +178,153 @@ function findNearbyStops(lat, lon, settings, cb) {
   cb(null, results);
 }
 
-function getArrivals(agency, stopCode, apiKey, limit, cb) {
-  limit = Math.max(1, Math.min(10, limit || 6));
-  var now = Date.now();
+function getScheduledRunLabel(agency, stopCode, when) {
+  var times = schedules.getServiceTimes(agency, stopCode, when);
+  var bestLabel = "";
+  var bestDiff = 20 * 60000;
+  for (var i = 0; i < times.length; i++) {
+    var diff = Math.abs(times[i].when - when);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestLabel = times[i].line || "";
+    }
+  }
+  return bestLabel;
+}
+
+function parseRTPIArrivals(agency, stopCode, now, body) {
+  var rows = rowsFrom(body);
+  var arrivals = [];
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i] || {};
+    if (row.secondsToArrival === undefined || row.secondsToArrival === null ||
+        row.secondsToArrival === "") continue;
+    var seconds = Number(row.secondsToArrival);
+    if (!isFinite(seconds)) continue;
+    var when = now + seconds * 1000;
+    if (when < now - 60000) continue;
+    var prediction = row.schedulePrediction;
+    var scheduled = prediction === true || prediction === 1 ||
+      prediction === "1" || String(prediction).toLowerCase() === "true";
+    var route = row.route || {};
+    var destination = row.destinationName || row.destination || row.headsign ||
+      row.destinationStopName || agency;
+    if (Array.isArray(destination)) destination = destination[0];
+    if (destination && typeof destination === "object") {
+      destination = destination.name || destination.label ||
+        destination.stopName || agency;
+    }
+    if (!destination) destination = agency;
+    var line = row.runLabel || row.runName || row.tripShortName ||
+      row.routeShortName || route.shortName || row.shortName || row.line ||
+      row.routeName || agency;
+    if (agency === "FCC" &&
+        /^(fcc|fcc shuttle|6125)$/i.test(String(line).trim())) {
+      line = getScheduledRunLabel(agency, stopCode, when) || line;
+    }
+    arrivals.push({
+      line: String(line).slice(0, 10),
+      dest: String(destination).slice(0, 24),
+      when: when,
+      s: scheduled ? 1 : 0
+    });
+  }
+  return arrivals;
+}
+
+function addScheduleComparisons(agency, stopCode, arrivals, now) {
+  var scheduled = schedules.getServiceTimes(agency, stopCode, now);
+  for (var i = 0; i < arrivals.length; i++) {
+    var live = arrivals[i];
+    if (live.s) continue;
+    var best = null;
+    var bestDiff = Infinity;
+    for (var j = 0; j < scheduled.length; j++) {
+      if (String(scheduled[j].line) !== String(live.line)) continue;
+      var diff = Math.abs(scheduled[j].when - live.when);
+      if (diff < bestDiff) {
+        best = scheduled[j];
+        bestDiff = diff;
+      }
+    }
+    if (best && bestDiff > 120000) live.q = best.when;
+  }
+}
+
+function getAgencyArrivals(agency, stopCode, limit, now, cb) {
   var route = schedules.data.commute[agency];
-  var fallback = function () {
-    cb(null, schedules.getArrivals(agency, stopCode, now, limit), now);
-  };
-  var query = function (rtpiStop) {
-    if (!rtpiStop) return fallback();
+  var codes = schedules.commuteStopGroup(agency, stopCode);
+  var queryOne = function (code, rtpiStop, done) {
+    if (!rtpiStop) return done(null, []);
     var path = "stops/" + rtpiStop + "/arrivals?routeId=" + route.routeId;
     getJSON(pathURL(path), function (err, body) {
-      if (err) return fallback();
-      var rows = rowsFrom(body);
-      var arrivals = [];
-      for (var i = 0; i < rows.length && arrivals.length < limit; i++) {
-        var row = rows[i] || {};
-        if (row.secondsToArrival === undefined || row.secondsToArrival === null ||
-            row.secondsToArrival === "") continue;
-        var seconds = Number(row.secondsToArrival);
-        if (!isFinite(seconds)) continue;
-        var when = now + seconds * 1000;
-        if (when < now - 60000) continue;
-        var prediction = row.schedulePrediction;
-        var scheduled = prediction === true || prediction === 1 ||
-          prediction === "1" || String(prediction).toLowerCase() === "true";
-        var route = row.route || {};
-        var destination = row.destinationName || row.destination || row.headsign ||
-          row.destinationStopName || agency;
-        if (Array.isArray(destination)) destination = destination[0];
-        if (destination && typeof destination === "object") {
-          destination = destination.name || destination.label ||
-            destination.stopName || agency;
-        }
-        if (!destination) destination = agency;
-        arrivals.push({
-          line: String(row.routeShortName || route.shortName || row.shortName ||
-            row.line || row.routeName || agency).slice(0, 10),
-          dest: String(destination).slice(0, 24),
-          when: when,
-          s: scheduled ? 1 : 0
-        });
-      }
-      if (!arrivals.length) return fallback();
-      arrivals.sort(function (a, b) { return a.when - b.when; });
-      cb(null, arrivals, now);
+      if (err) return done(err, []);
+      done(null, parseRTPIArrivals(agency, code, now, body));
     });
   };
   var known = route.knownRtpiStopIds || {};
-  if (known[String(stopCode)]) return query(known[String(stopCode)]);
-  getRtpiMap(agency, function (mapErr, map) {
-    query(map && map[String(stopCode)]);
+  var mapNeeded = codes.some(function (code) { return !known[code]; });
+  var run = function (map) {
+    var remaining = codes.length;
+    var arrivals = [];
+    codes.forEach(function (code) {
+      var rtpiStop = known[code] || (map && map[code]);
+      queryOne(code, rtpiStop, function (err, list) {
+        if (err) console.log(agency + " RTPI arrivals " + code + ": " + err.message);
+        if (list && list.length) arrivals = arrivals.concat(list);
+        else arrivals = arrivals.concat(
+          schedules.getStopArrivals(agency, code, now, limit));
+        if (--remaining) return;
+        addScheduleComparisons(agency, stopCode, arrivals, now);
+        cb(null, arrivals, now);
+      });
+    });
+  };
+  if (mapNeeded) {
+    getRtpiMap(agency, function (mapErr, map) { run(map || {}); });
+  } else {
+    run({});
+  }
+}
+
+function serveArrivals(arrivals, now, limit) {
+  arrivals.sort(function (a, b) {
+    if (a.when !== b.when) return a.when - b.when;
+    return a.line < b.line ? -1 : (a.line > b.line ? 1 : 0);
+  });
+  var out = [];
+  for (var i = 0; i < arrivals.length && out.length < limit; i++) {
+    var item = arrivals[i];
+    var arrival = {
+      line: item.line,
+      dest: item.dest,
+      min: Math.max(0, Math.round((item.when - now) / 60000))
+    };
+    if (item.s) arrival.s = 1;
+    if (item.q) arrival.q = item.q;
+    out.push(arrival);
+  }
+  return out;
+}
+
+function getArrivals(agency, stopCode, apiKey, limit, cb, enabledAgencies) {
+  limit = Math.max(1, Math.min(10, limit || 6));
+  var agencies = [agency];
+  if (String(stopCode) === "4208876" &&
+      (agency === "HCC" || agency === "FCC") &&
+      enabledAgencies && enabledAgencies.indexOf("HCC") >= 0 &&
+      enabledAgencies.indexOf("FCC") >= 0) {
+    agencies = ["HCC", "FCC"];
+  }
+  var now = Date.now();
+  var remaining = agencies.length;
+  var arrivals = [];
+  agencies.forEach(function (routeAgency) {
+    getAgencyArrivals(routeAgency, stopCode, limit, now, function (err, list) {
+      if (list) arrivals = arrivals.concat(list);
+      if (err) console.log(routeAgency + " arrivals: " + err.message);
+      if (--remaining === 0) cb(null, serveArrivals(arrivals, now, limit), now);
+    });
   });
 }
 
@@ -230,7 +332,7 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
   var stopsByAgency = {};
   var now = Date.now();
   ["HCC", "FCC"].forEach(function (agency) {
-    stopsByAgency[agency] = schedules.commuteStops(agency);
+    stopsByAgency[agency] = schedules.commuteDisplayStops(agency);
   });
   var entries = favs.map(function (fav) {
     var stops = stopsByAgency[fav.agency] || [];
@@ -243,13 +345,19 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
     };
     for (var i = 0; i < stops.length; i++) {
       var stop = stops[i];
-      if (stop[0] === String(fav.code)) {
-        var d = Math.round(distanceM(lat, lon, stop[2], stop[3]));
+      if (stop.codes.indexOf(String(fav.code)) >= 0) {
+        var rawDistance = Infinity;
+        stop.places.forEach(function (place) {
+          rawDistance = Math.min(rawDistance,
+            distanceM(lat, lon, place.lat, place.lon));
+        });
+        var d = Math.round(rawDistance);
         entry.dist = d;
         entry.eff = d;
-        entry.name = stop[1];
+        entry.name = stop.name;
+        entry.canonCode = stop.code;
         if (d > maxCheckM) entry.far = 1;
-        entry.hasArr = schedules.getArrivals(fav.agency, fav.code, now, 1).length > 0;
+        entry.hasArr = schedules.hasArrivalsWithin(fav.agency, fav.code, now);
         break;
       }
     }

@@ -11,16 +11,13 @@
  *   phone -> watch : { Response: "<json string>" }
  *
  * Request JSON:
- *   { id, cmd: "nearby",   mig?, fresh?, off? }
+ *   { id, cmd: "nearby",   mig?, fresh?, more?, off?, page? }
  *                          // the PHONE owns favorites and takes the location
  *                          // fix itself; mig is a one-time migration payload
  *                          // (the watch's legacy favorites.v1 JSON string),
  *                          // sent until a rows response succeeds, then
  *                          // deleted. fresh=1 bypasses the phone's instant
- *                          // stale reply (the revalidation follow-up). off=N
- *                          // is a "load more" page request: return the stops
- *                          // beyond the N non-favorites already shown (the
- *                          // watch appends them; empty rows = no more).
+ *                          // stale reply (the revalidation follow-up).
  *   { id, cmd: "arrivals", agency, stop, lim? }  // lim = how many arrivals to
  *                          // return (watch "load more"; phone caps it)
  *   { id, cmd: "fav",      a, c, n, w }  // set favorite (agency/code/name);
@@ -51,7 +48,7 @@
  *                           // fix=N means these distances were measured from
  *                           // a REMEMBERED location fix N minutes old (GPS
  *                           // was off or refused); absent for a live fix.
- *   { id, type: "arrivals", arrivals: [{ line, dest, min, k?, s? }], asof }
+ *   { id, type: "arrivals", arrivals: [{ line, dest, min, k?, s?, t?, q? }], asof }
  *                           // asof = epoch ms these predictions were FETCHED,
  *                           // which is not when they arrive: a phone-side
  *                           // cache hit, or a fallback served after a network
@@ -64,7 +61,10 @@
  *                           // keep their full name and send k="g".."b");
  *                           // the watch maps it to its palette
  *                           // (LINE_COLOR_CODES, main.js). s=1 marks a
- *                           // schedule-based minute for gray rendering.
+ *                           // schedule-based minute for gray rendering;
+ *                           // t is a Caltrain train number; q is the epoch
+ *                           // millisecond for a schedule minute more than
+ *                           // two minutes from the live estimate.
  *   { id, type: "fav",      fav: 1|0 } // state after the toggle
  *   { id, type: "pin",      pinned: 1|0 } // 0 = nothing left to count down
  *   { id, type: "error",    message }
@@ -249,14 +249,8 @@ export const protocol = {
     return request(body);
   },
 
-  /**
-   * Ask for the next page of farther stops ("load more"). off = how many
-   * non-favorite stops the watch already shows; the phone returns the stops
-   * beyond those for the watch to append. Resolves to { rows: [...] } (an
-   * empty array means there are no more stops).
-   */
-  moreStops(off) {
-    return request({ cmd: "nearby", off: off });
+  moreStops(off, page) {
+    return request({ cmd: "nearby", more: 1, off: off, page: page });
   },
 
   /**

@@ -3,6 +3,35 @@ var transitCommute = require("./transitCommute");
 
 var COMMUTE_AGENCIES = { HCC: 1, FCC: 1 };
 var PAGE_CEILING = 14;
+var HILLSDALE_CODE = "4208876";
+
+function combineHillsdale(stops, agencies) {
+  if (agencies.indexOf("HCC") < 0 || agencies.indexOf("FCC") < 0) return stops;
+  var hcc = null;
+  var fcc = null;
+  var out = [];
+  stops.forEach(function (stop) {
+    if (String(stop.code) !== HILLSDALE_CODE ||
+        (stop.agency !== "HCC" && stop.agency !== "FCC")) {
+      out.push(stop);
+    } else if (stop.agency === "HCC") {
+      hcc = stop;
+    } else {
+      fcc = stop;
+    }
+  });
+  var shared = hcc || fcc;
+  if (shared) {
+    shared.agency = "HCC";
+    shared.displayAgency = "GCC";
+    if (hcc && fcc) {
+      shared.dist = Math.min(hcc.dist, fcc.dist);
+      shared.eff = Math.min(hcc.eff, fcc.eff);
+    }
+    out.push(shared);
+  }
+  return out;
+}
 
 function copySettings(settings, agencies, maxStops) {
   var copy = {};
@@ -45,6 +74,7 @@ function findNearbyStops(lat, lon, settings, cb) {
     if (stops) results = results.concat(stops);
     if (--remaining) return;
     if (!results.length && errors.length) return cb(new Error(errors[0]));
+    results = combineHillsdale(results, settings.agencies);
     results.sort(function (a, b) { return a.eff - b.eff; });
     cb(null, selectStops(results, settings.maxStops, ceiling));
   };
@@ -52,9 +82,61 @@ function findNearbyStops(lat, lon, settings, cb) {
   transitCommute.findNearbyStops(lat, lon, sourceSettingsCommute, done);
 }
 
-function getArrivals(agency, stopCode, apiKey, limit, cb) {
+function getArrivals(agency, stopCode, apiKey, limit, cb, agencies) {
   if (COMMUTE_AGENCIES[agency]) {
-    return transitCommute.getArrivals(agency, stopCode, apiKey, limit, cb);
+    if (String(stopCode) !== HILLSDALE_CODE) {
+      return transitCommute.getArrivals(agency, stopCode, apiKey, limit, cb, agencies);
+    }
+    limit = Math.max(1, Math.min(10, limit || 6));
+    var now = Date.now();
+    var remaining = 2;
+    var combined = [];
+    var finish = function (list, asof) {
+      (list || []).forEach(function (arrival) {
+        var due = asof + arrival.min * 60000;
+        var row = {
+          line: arrival.line,
+          dest: arrival.dest,
+          min: Math.max(0, Math.round((due - now) / 60000))
+        };
+        if (arrival.s) row.s = 1;
+        if (arrival.k) row.k = arrival.k;
+        if (arrival.t) row.t = arrival.t;
+        if (arrival.q !== undefined) row.q = arrival.q;
+        combined.push(row);
+      });
+      if (--remaining) return;
+      combined.sort(function (a, b) {
+        if (a.min !== b.min) return a.min - b.min;
+        return a.line < b.line ? -1 : (a.line > b.line ? 1 : 0);
+      });
+      var page = combined.slice(0, limit);
+      var has251 = page.some(function (arrival) { return arrival.line === "251"; });
+      if (!has251) {
+        for (var i = limit; i < combined.length; i++) {
+          if (combined[i].line !== "251") continue;
+          if (page.length) page[page.length - 1] = combined[i];
+          else page.push(combined[i]);
+          page.sort(function (a, b) {
+            if (a.min !== b.min) return a.min - b.min;
+            return a.line < b.line ? -1 : (a.line > b.line ? 1 : 0);
+          });
+          break;
+        }
+      }
+      cb(null, page, now);
+    };
+    transitCommute.getArrivals(agency, stopCode, apiKey, limit,
+      function (err, arrivals, asof) {
+        if (err) console.log(agency + " arrivals: " + err.message);
+        finish(arrivals, asof || now);
+      }, agencies);
+    transit511.getArrivals("SM", "341949", apiKey, limit,
+      function (err, arrivals, asof) {
+        if (err) console.log("Hillsdale 251 arrivals: " + err.message);
+        finish(arrivals, asof || now);
+      });
+    return;
   }
   transit511.getArrivals(agency, stopCode, apiKey, limit, cb);
 }

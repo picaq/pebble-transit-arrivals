@@ -7160,7 +7160,31 @@ module.exports = {
             1089,
             1127
           ],
-          "Bridgepointe"
+          "Bridgepointe",
+          [
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC"
+          ]
         ],
         [
           "4209722",
@@ -7175,7 +7199,15 @@ module.exports = {
             552,
             582
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC"
+          ]
         ],
         [
           "4254399",
@@ -7195,7 +7227,20 @@ module.exports = {
             1065,
             1103
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC"
+          ]
         ],
         [
           "4208844",
@@ -7215,7 +7260,20 @@ module.exports = {
             1067,
             1105
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC"
+          ]
         ],
         [
           "4208968",
@@ -7235,7 +7293,20 @@ module.exports = {
             1067,
             1105
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC"
+          ]
         ],
         [
           "4254401",
@@ -7255,7 +7326,20 @@ module.exports = {
             1070,
             1108
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC"
+          ]
         ],
         [
           "4254402",
@@ -7269,7 +7353,14 @@ module.exports = {
             1080,
             1118
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC",
+            "HCC"
+          ]
         ]
       ]
     },
@@ -7277,6 +7368,9 @@ module.exports = {
       "routeId": "6125",
       "scheduleUrl": "https://commute.org/route/foster-city-commuter/",
       "knownRtpiStopIds": {},
+      "stopGroups": {
+        "4208881": ["4208881", "4242119"]
+      },
       "noServiceDates": [
         "20261224",
         "20261225",
@@ -7315,7 +7409,34 @@ module.exports = {
             1117,
             1130
           ],
-          "Foster City"
+          "Foster City",
+          [
+            "A1",
+            "B1",
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A3",
+            "B1",
+            "A1",
+            "A2",
+            "B1",
+            "B2",
+            "A2",
+            "A3",
+            "B2",
+            "B3",
+            "A3",
+            "A4",
+            "B3",
+            "B4",
+            "A4"
+          ]
         ],
         [
           "4208879",
@@ -7337,11 +7458,26 @@ module.exports = {
             1086,
             1099
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A4"
+          ]
         ],
         [
           "4208881",
-          "393 Vintage Park Dr (AM Only)",
+          "Vintage Park Dr",
           37.562802,
           -122.277273,
           [
@@ -7352,7 +7488,15 @@ module.exports = {
             546,
             558
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3"
+          ]
         ],
         [
           "4208970",
@@ -7374,7 +7518,22 @@ module.exports = {
             1098,
             1111
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A4"
+          ]
         ],
         [
           "4208971",
@@ -7396,7 +7555,22 @@ module.exports = {
             1100,
             1113
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A4"
+          ]
         ],
         [
           "4208972",
@@ -7418,7 +7592,22 @@ module.exports = {
             1092,
             1105
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A4"
+          ]
         ],
         [
           "4208880",
@@ -7439,7 +7628,21 @@ module.exports = {
             1095,
             1131
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A4",
+            "B4"
+          ]
         ],
         [
           "4208883",
@@ -7460,7 +7663,21 @@ module.exports = {
             1096,
             1132
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A4",
+            "B4"
+          ]
         ],
         [
           "4242119",
@@ -7476,8 +7693,46 @@ module.exports = {
             1102,
             1115
           ],
-          "Hillsdale"
+          "Hillsdale",
+          [
+            "A1",
+            "B1",
+            "A2",
+            "B2",
+            "A3",
+            "B3",
+            "A4"
+          ]
         ]
+      ]
+    }
+  },
+  "samtrans251": {
+    "feedVersion": "20261216",
+    "feedStart": "20261115",
+    "feedEnd": "20270619",
+    "specialDates": [
+      "20261126",
+      "20261225",
+      "20270101",
+      "20270531"
+    ],
+    "stops": {
+      "341949": [
+        "28th Ave & Hillsdale Station",
+        37.542072,
+        -122.302008,
+        [402, 462, 522, 582, 643, 703, 763, 823, 884, 944, 1004, 1064, 1124, 1183],
+        [463, 523, 583, 646, 703, 763, 826, 883, 943, 1006, 1063, 1123, 1183],
+        [463, 523, 583, 646, 703, 763, 826, 883, 943, 1006, 1063, 1123, 1183]
+      ],
+      "341955": [
+        "Fasion Island Blvd & Bridgepointe Cir",
+        37.559826,
+        -122.284865,
+        [433, 493, 553, 613, 681, 741, 801, 861, 925, 985, 1045, 1105, 1165, 1220],
+        [496, 556, 616, 679, 736, 796, 859, 916, 976, 1039, 1096, 1156],
+        [492, 552, 612, 675, 732, 792, 855, 912, 972, 1035, 1092, 1152]
       ]
     }
   },
