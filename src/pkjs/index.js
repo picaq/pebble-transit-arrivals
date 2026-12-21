@@ -7,13 +7,13 @@
  *   2. Take the location fix (navigator.geolocation — the watch does NOT
  *      use its Location sensor; that kept the @moddable/pebbleproxy and
  *      extra watch code out of the tiny watch heap, playbook §B).
- *   3. Answer watch requests ("nearby", "arrivals") using transit511.js,
+ *   3. Answer watch requests ("nearby", "arrivals") using transit.js,
  *      doing ALL merging/sorting/formatting here so the watch just renders.
  */
 
 var Clay = require("@rebble/clay");
 var clayConfig = require("./config");
-var transit = require("./transit511");
+var transit = require("./transit");
 var localSecrets = require("./localSecrets");
 
 // Runs INSIDE the Clay settings webview (serialized by Clay). Its only job:
@@ -60,11 +60,13 @@ var SETTINGS_KEY = "settings.v1";
 // and .env.example) — seeds the settings page before you've saved anything
 // via Clay. It is never committed; on a fresh clone it's "".
 // Agencies with a dedicated toggle on the settings page.
-var TOGGLED_AGENCIES = ["SF", "BA", "CT", "AC", "GG", "SM", "SB"];
+var TOGGLED_AGENCIES = ["SF", "BA", "CT", "HCC", "FCC", "AC", "GG", "SM", "SB"];
+var AGENCY_DEFAULTS_VERSION = 2;
 
 var DEFAULT_SETTINGS = {
   apiKey: localSecrets.apiKey || "",
   agencies: TOGGLED_AGENCIES.slice(),
+  agencyDefaultsVersion: AGENCY_DEFAULTS_VERSION,
   radiusM: 500,
   railRadiusX: 1, // rail reach ×this and rank ÷this (1 = off); see transit511 stopScale
   maxStops: 8,
@@ -165,10 +167,20 @@ function loadSettings() {
     var raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       var stored = JSON.parse(raw);
+      var addShuttles = stored.agencyDefaultsVersion !== AGENCY_DEFAULTS_VERSION;
       // Spread-merge equivalent (PKJS is ES5-ish): defaults fill gaps.
       var merged = {};
       for (var k in DEFAULT_SETTINGS) merged[k] = DEFAULT_SETTINGS[k];
       for (var j in stored) merged[j] = stored[j];
+      if (addShuttles) {
+        merged.agencies = Array.isArray(merged.agencies) ? merged.agencies.slice() : [];
+        ["HCC", "FCC"].forEach(function (agency) {
+          if (merged.agencies.indexOf(agency) < 0) merged.agencies.push(agency);
+        });
+        merged.agencyDefaultsVersion = AGENCY_DEFAULTS_VERSION;
+        saveSettings(merged);
+        clearRowsCache();
+      }
       return merged;
     }
   } catch (e) {
@@ -200,17 +212,14 @@ function saveSettings(settings) {
 // cached — "load more" pages (buildMoreRows) are not, so a launch never
 // flashes a long list.
 var ROWS_CACHE_KEY = "rows.v1";
+var ROWS_CACHE_VERSION = 3;
 // Serve-as-final window. Past it, eat the geolocation + network wait
 // rather than show possibly-moved distances with no revalidation behind
 // them (there is none anymore).
 var ROWS_FRESH_MS = 3 * 60 * 1000; // 3 min
 
-// "Load more stops" pagination (buildMoreRows). MORE_RADIUS_M is the FIRST
-// page's search radius, not the only one: handleRequest doubles it per page
-// (5 km, 10, 20, …) up to MORE_RADIUS_MAX_M, so Down keeps finding farther
-// stops instead of hitting a fixed distance wall. It used to be a flat
-// 5 km — once you'd seen every stop inside it, every further Down returned
-// an empty page and the watch latched "no more stops" permanently.
+// "Load more stops" grows from max(settings.radiusM, MORE_RADIUS_M), then
+// doubles per page up to MORE_RADIUS_MAX_M.
 // Widening is free: agency stop lists are already cached on the phone, and
 // the radius is just a filter over them (no extra 511 calls).
 // MORE_RADIUS_MAX_M spans the whole 511 service area — past it there is
@@ -260,7 +269,8 @@ var MORE_BUDGET = 1000;
 function loadRowsCache() {
   try {
     var e = JSON.parse(localStorage.getItem(ROWS_CACHE_KEY) || "null");
-    if (!e || !e.rows || Date.now() - e.ts > ROWS_FRESH_MS) return null;
+    if (!e || e.v !== ROWS_CACHE_VERSION || !e.rows ||
+        Date.now() - e.ts > ROWS_FRESH_MS) return null;
     return {
       rows: e.rows,
       fix: e.fixTs ? Math.max(1, Math.round((Date.now() - e.fixTs) / 60000)) : 0
@@ -272,7 +282,7 @@ function loadRowsCache() {
 
 function saveRowsCache(rows, fixAgeMin) {
   try {
-    var e = { ts: Date.now(), rows: rows };
+    var e = { v: ROWS_CACHE_VERSION, ts: Date.now(), rows: rows };
     // Store WHEN the fix was taken, not how old it was — the cache outlives
     // the moment, and an age frozen at build time would under-report by the
     // serve window every time it was replayed.
@@ -412,6 +422,8 @@ Pebble.addEventListener("showConfiguration", function () {
   clay.setSettings("AgencySF", s.agencies.indexOf("SF") >= 0);
   clay.setSettings("AgencyBA", s.agencies.indexOf("BA") >= 0);
   clay.setSettings("AgencyCT", s.agencies.indexOf("CT") >= 0);
+  clay.setSettings("AgencyHCC", s.agencies.indexOf("HCC") >= 0);
+  clay.setSettings("AgencyFCC", s.agencies.indexOf("FCC") >= 0);
   clay.setSettings("AgencyAC", s.agencies.indexOf("AC") >= 0);
   clay.setSettings("AgencyGG", s.agencies.indexOf("GG") >= 0);
   clay.setSettings("AgencySM", s.agencies.indexOf("SM") >= 0);
@@ -483,6 +495,8 @@ Pebble.addEventListener("webviewclosed", function (e) {
   if (val("AgencySF", true)) agencies.push("SF");
   if (val("AgencyBA", true)) agencies.push("BA");
   if (val("AgencyCT", true)) agencies.push("CT");
+  if (val("AgencyHCC", true)) agencies.push("HCC");
+  if (val("AgencyFCC", true)) agencies.push("FCC");
   if (val("AgencyAC", true)) agencies.push("AC");
   if (val("AgencyGG", true)) agencies.push("GG");
   if (val("AgencySM", true)) agencies.push("SM");
@@ -497,6 +511,7 @@ Pebble.addEventListener("webviewclosed", function (e) {
   var settings = {
     apiKey: String(val("ApiKey", "")).trim(),
     agencies: agencies,
+    agencyDefaultsVersion: AGENCY_DEFAULTS_VERSION,
     radiusM: Number(val("RadiusM", 500)) || 500,
     railRadiusX: Number(val("RailRadiusX", 1)) || 1,
     maxStops: Number(val("MaxStops", 8)) || 8,
@@ -797,6 +812,8 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
     var allFavs = loadFavs(); // the records themselves — see the repair below
     var favs = allFavs.filter(function (f) { return !f.hide; });
     var hideM = (Number(settings.hideFavKm) || 19) * 1000;
+    var bothShuttles = settings.agencies.indexOf("HCC") >= 0 &&
+      settings.agencies.indexOf("FCC") >= 0;
 
     var assemble = function (favStatus, infoByAgency) {
       var infoFor = function (agency, code) {
@@ -824,14 +841,23 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
       //          twice over, with nothing to tell the two platforms apart.
       var favsRepaired = false;
       var emitted = {}; // agency:code already in the favorites block
+      var hillsdaleFavoriteShown = false;
 
       var favRows = [];
       favs.forEach(function (f) {
+        var shared = bothShuttles && String(f.code) === "4208876" &&
+          (f.agency === "HCC" || f.agency === "FCC");
+        if (shared && hillsdaleFavoriteShown) return;
         var st = status[f.agency + ":" + f.code];
         var dist = st && st.dist >= 0 ? st.dist : undefined;
         // Beyond the hide line — per-stop: a rail favorite reaches
         // hideFavKm × railRadiusX (getFavoriteStatus computes the flag).
         if (st && st.far) return;
+        if (shared) hillsdaleFavoriteShown = true;
+        if (st && st.canonCode && String(f.code) !== String(st.canonCode)) {
+          f.code = String(st.canonCode);
+          favsRepaired = true;
+        }
         if (st && st.canonBase) {
           // Which way was this stop? The retired platform's own live entry
           // says so. A platform serving both directions (Bay Fair, Coliseum)
@@ -852,8 +878,13 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         // hasArr is a boolean from the stop-info map (false = checked, nothing
         // arriving; undefined = not checked, e.g. beyond the hide line — leave
         // those undimmed). It used to be 0/1, hence the earlier `=== 0`.
-        var noArr = !!st && st.hasArr === false;
         var info = infoFor(f.agency, f.code);
+        var noArr = !!st && st.hasArr === false;
+        if (shared) {
+          info = infoFor("HCC", f.code) || infoFor("FCC", f.code);
+          noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
+            !infoFor("HCC", f.code) && !infoFor("FCC", f.code);
+        }
         var label = st && st.name ? stopLabel(st.name, info) : String(f.name);
         if (st && st.name && f.name !== label) {
           f.name = label;
@@ -862,7 +893,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         var row = {
           a: f.agency, c: f.code,
           n: label,
-          s: f.agency +
+          s: (shared ? "GCC" : f.agency) +
             (dist !== undefined ? " · " + formatDistM(dist) : "") +
             (noArr ? " · no arrivals" : dirLinesSuffix(info)),
           f: 1,
@@ -871,6 +902,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
           // stops it's worth as much as. Unknown distance sorts last.
           _d: st && st.eff >= 0 ? st.eff : 1e9
         };
+        if (shared) row.d = "GCC";
         if (noArr) row.m = 1;
         favRows.push(row);
       });
@@ -879,6 +911,13 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
       // first) — see FAV_ROWS_MAX: an uncapped favorites block has filled
       // the whole payload budget and crashed the watch.
       if (favRows.length > FAV_ROWS_MAX) favRows.length = FAV_ROWS_MAX;
+      hillsdaleFavoriteShown = false;
+      for (var hi = 0; hi < favRows.length; hi++) {
+        if (favRows[hi].d === "GCC" && String(favRows[hi].c) === "4208876") {
+          hillsdaleFavoriteShown = true;
+          break;
+        }
+      }
 
       // Suppress from the nearby block exactly the favorites that made the
       // favorites block — `emitted`, keyed by the codes as they now stand
@@ -904,19 +943,32 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
       var favKeys = {};
       favs.forEach(function (f) { favKeys[f.agency + ":" + f.code] = 1; });
       stops.forEach(function (s) {
-        if (emitted[s.agency + ":" + s.code]) return;
+        var shared = s.displayAgency === "GCC";
+        if ((!shared && emitted[s.agency + ":" + s.code]) ||
+            (shared && hillsdaleFavoriteShown)) return;
         // Same serviceless signal as favorites: agency map loaded but the
         // stop is absent = checked, nothing arriving (map missing entirely =
         // unchecked, leave undimmed).
-        var noArr = !!infoByAgency[s.agency] && !infoFor(s.agency, s.code);
+        var info = infoFor(s.agency, s.code);
+        var noArr = !!infoByAgency[s.agency] && !info;
+        if (shared) {
+          info = info || infoFor("FCC", s.code);
+          noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
+            !infoFor("HCC", s.code) && !infoFor("FCC", s.code);
+        }
+        var displayAgency = s.displayAgency || s.agency;
         var row = {
           a: s.agency, c: s.code,
-          n: stopLabel(s.name, infoFor(s.agency, s.code)),
-          s: s.agency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-            (noArr ? " · no arrivals" : dirLinesSuffix(infoFor(s.agency, s.code)))
+          n: stopLabel(s.name, info),
+          s: displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
+            (noArr ? " · no arrivals" : dirLinesSuffix(info))
         };
+        if (s.displayAgency === "GCC") row.d = displayAgency;
         if (noArr) row.m = 1;
-        if (favKeys[s.agency + ":" + s.code]) row.f = 1;
+        if (favKeys[s.agency + ":" + s.code] ||
+            (shared && (favKeys["HCC:" + s.code] || favKeys["FCC:" + s.code]))) {
+          row.f = 1;
+        }
         rows.push(row);
       });
 
@@ -954,7 +1006,10 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
     // agencies already).
     var withInfo = function (favStatus) {
       var agSet = {};
-      stops.forEach(function (s) { agSet[s.agency] = 1; });
+      stops.forEach(function (s) {
+        agSet[s.agency] = 1;
+        if (s.displayAgency === "GCC") agSet.FCC = 1;
+      });
       (favStatus || []).forEach(function (f) {
         if (f.dist >= 0 && !f.far) agSet[f.agency] = 1;
       });
@@ -982,19 +1037,18 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
   });
 }
 
-// "Load more stops": return non-favorite nearby stops beyond the req.off
-// nearest (the ones the watch already shows), ranked by effective distance
-// from a wide search — same ranking as page 0, so req.off lines up with what
-// the watch has and rail stops keep their railRadiusX reach out of the
-// wider MORE_RADIUS_M search. No favorites block and no stale cache — the
-// watch appends these to its list. An empty rows array means there are no
-// more stops (the watch then stops asking). Mirrors buildRows' subtitles.
+// Return the next non-favorite nearby page beyond req.off.
 function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
   transit.findNearbyStops(lat, lon, settings, function (err, stops) {
     if (err) return respond(req.id, { type: "error", message: err.message });
     var favKeys = {};
     loadFavs().filter(function (f) { return !f.hide; })
       .forEach(function (f) { favKeys[f.agency + ":" + f.code] = 1; });
+    var hasFavorite = function (s) {
+      if (favKeys[s.agency + ":" + s.code]) return true;
+      return s.displayAgency === "GCC" &&
+        (!!favKeys["HCC:" + s.code] || !!favKeys["FCC:" + s.code]);
+    };
 
     // A favorite is skipped here only if page 0 is actually showing it in the
     // favorites block — i.e. it is inside the hide line. buildRows drops
@@ -1020,7 +1074,7 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
     var hideM = (Number(settings.hideFavKm) || 19) * 1000;
     var inFavBlock = {};
     stops.filter(function (s) {
-      return !!favKeys[s.agency + ":" + s.code] && s.eff <= hideM;
+      return hasFavorite(s) && s.eff <= hideM;
     }).sort(function (x, y) { return x.eff - y.eff; })
       .slice(0, FAV_ROWS_MAX)
       .forEach(function (s) { inFavBlock[s.agency + ":" + s.code] = 1; });
@@ -1031,6 +1085,7 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
     var agSet = {};
     stops.forEach(function (s) {
       if (!shownAsFav(s)) agSet[s.agency] = 1;
+      if (!shownAsFav(s) && s.displayAgency === "GCC") agSet.FCC = 1;
     });
     var infoByAgency = {};
     var list = Object.keys(agSet);
@@ -1044,13 +1099,21 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
       stops.forEach(function (s) {
         if (shownAsFav(s)) return; // already in page 0's favorites block
         // Same serviceless dimming as buildRows: in-map = something coming.
-        var noArr = !!infoByAgency[s.agency] && !infoFor(s.agency, s.code);
+        var info = infoFor(s.agency, s.code);
+        var noArr = !!infoByAgency[s.agency] && !info;
+        if (s.displayAgency === "GCC") {
+          info = info || infoFor("FCC", s.code);
+          noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
+            !infoFor("HCC", s.code) && !infoFor("FCC", s.code);
+        }
+        var displayAgency = s.displayAgency || s.agency;
         var row = {
           a: s.agency, c: s.code,
-          n: stopLabel(s.name, infoFor(s.agency, s.code)),
-          s: s.agency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-            (noArr ? " · no arrivals" : dirLinesSuffix(infoFor(s.agency, s.code)))
+          n: stopLabel(s.name, info),
+          s: displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
+            (noArr ? " · no arrivals" : dirLinesSuffix(info))
         };
+        if (s.displayAgency === "GCC") row.d = displayAgency;
         if (noArr) row.m = 1;
         // A starred stop that reaches you on a load-more page — one past the
         // hide line, so it never made the favorites block — is still a
@@ -1058,11 +1121,12 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
         // for pagination: `off` counts what the phone has handed over, and the
         // watch advances its cursor by the rows it receives, so a star here
         // costs the accounting nothing (main.js fetchMore).
-        if (favKeys[s.agency + ":" + s.code]) row.f = 1;
+        if (hasFavorite(s)) row.f = 1;
         rows.push(row);
       });
       rows = rows.slice(Number(req.off) || 0); // drop the ones already on the watch
       var body = { type: "rows", rows: rows };
+      if (req.moreNext) body.more = 1;
       if (fixAgeMin) body.fix = fixAgeMin;
       // Budgeted to MORE_BUDGET in respond() (sheds in place, so log after).
       respond(req.id, body, MORE_BUDGET);
@@ -1081,8 +1145,10 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
 
 function handleRequest(req) {
   var settings = loadSettings();
-
-  if (!settings.apiKey) {
+  var needs511 = settings.agencies.some(function (agency) {
+    return agency !== "HCC" && agency !== "FCC";
+  });
+  if (needs511 && !settings.apiKey) {
     return respond(req.id, {
       type: "error",
       message: "Set API key in app settings"
@@ -1091,27 +1157,22 @@ function handleRequest(req) {
 
   if (req.cmd === "nearby") {
     // "Load more stops" (req.off = how many non-favorite stops the watch
-    // already shows): paginate the next farther stops from a wide search and
-    // let the watch append them. Never touches the stale cache.
-    if (req.off) {
+    // already shows): paginate farther stops from a wider search and let the
+    // watch append them. Empty pages keep widening until the service-area
+    // limit, so sparse regions do not falsely end pagination. Never touches
+    // the stale cache.
+    if (req.more || req.off) {
       var wide = {};
       for (var wk in settings) wide[wk] = settings[wk];
-      // The search radius GROWS with how deep you've scrolled: every page
-      // doubles it (5 km, 10, 20, … up to MORE_RADIUS_MAX_M), so Down never
-      // runs into a fixed distance wall. A fixed 5 km used to be the wall —
-      // once you'd seen every stop inside it, every further Down returned an
-      // empty page and the watch latched "exhausted" for good. Widening is
-      // free: the agency stop lists are already cached on the phone and the
-      // radius is only a filter over them (no extra 511 calls).
-      var page = Math.floor(Number(req.off) / MORE_PAGE);
-      var grown = MORE_RADIUS_M * Math.pow(2, page);
-      wide.radiusM = Math.min(
-        Math.max(settings.radiusM, grown),
-        MORE_RADIUS_MAX_M
-      );
+      var page = Math.max(0, Number(req.page) || 0);
+      var baseRadius = Math.max(Number(settings.radiusM) || 0, MORE_RADIUS_M);
+      wide.radiusM = Math.min(baseRadius * Math.pow(2, page), MORE_RADIUS_MAX_M);
       // Reach past the default candidate ceiling far enough for one more page.
-      wide.maxStops = Number(req.off) + MORE_PAGE + 2;
-      wide.hardCeiling = Number(req.off) + MORE_PAGE + 2;
+      var off = Number(req.off) || 0;
+      wide.maxStops = off + MORE_PAGE + 2;
+      wide.hardCeiling = off + MORE_PAGE + 2;
+      req.off = off;
+      req.moreNext = wide.radiusM < MORE_RADIUS_MAX_M;
       locate(function (lat, lon, ageMin) {
         if (lat === null) {
           return respond(req.id, { type: "error", message: "No phone location" });
@@ -1153,7 +1214,7 @@ function handleRequest(req) {
         asof: asof || Date.now(),
         arrivals: arrivals
       });
-    });
+    }, settings.agencies);
   } else if (req.cmd === "pin") {
     // The watch is leaving. Either it is pinning the stop on screen, or a
     // plain Back off the list said to stop showing anything at all.

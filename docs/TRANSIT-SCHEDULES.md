@@ -1,0 +1,105 @@
+# Transit schedule fallbacks
+
+The phone uses published schedule times when a route or individual shuttle
+stop has no usable live prediction. A schedule-only arrival carries `s:1`; the
+watch shows its gray minute in the left column. A live estimate stays in the
+left column, and its scheduled minute appears in gray after the line label
+only when the two differ by more than two minutes. The schedule minute counts
+down on the watch along with the live estimate. An RTPI record whose
+`schedulePrediction` flag is true is schedule-only for display.
+
+The stop list treats a scheduled stop as available when a live or scheduled
+arrival falls within 135 minutes. If neither source has an arrival in that
+window, the row is dimmed and labeled “no arrivals.” The 135-minute rule
+covers Caltrain, HCC, FCC, and route 251 at two SamTrans stops; BART and Muni
+have no schedule fallback in this app.
+
+## Caltrain
+
+`src/pkjs/transitScheduleData.js` contains the weekday and weekend stop times
+from Caltrain's static GTFS feed. The checked-in snapshot is feed version
+2026-11-13, valid 2026-11-13 through 2027-01-31. The companion
+`src/pkjs/transitCaltrainTrains.js` maps GTFS trips to public train numbers and
+maps each scheduled stop time to its train. The app uses the local
+phone timezone for calendar dates and represents the feed's weekend and
+special-service exceptions separately; special dates are not treated as
+weekends. It considers the prior service date as well so after-midnight trains
+whose GTFS time is greater than 24:00 remain available. The stop-info map
+includes scheduled trains too, so a stop with a schedule fallback is not
+dimmed or labeled “no arrivals.”
+
+In this snapshot, weekend-service exceptions are 2026-11-26, 2026-12-25, and
+2027-01-01. Special-service exceptions are 2026-11-27, 2026-12-24, and
+2027-01-27.
+
+Refresh the Caltrain portion when the feed's `feed_info.txt` end date passes.
+The current download is linked from [Caltrain Developer
+Resources](https://www.caltrain.com/developer-resources). Stop IDs match the
+Caltrain stop codes used by the 511 provider. Schedule estimates appear only
+when the 511 arrival list is empty or unavailable, or when 511 supplies only
+aimed (scheduled) times. For reliable live predictions, an aimed time more
+than two minutes away from the expected time is also sent for the gray
+right-side comparison.
+
+Caltrain arrival rows show the train number in large text and its service type
+(Local, Ltd, Express, or S County) beside it. For live arrivals, the phone maps
+511's `FramedVehicleJourneyRef.DatedVehicleJourneyRef` to the GTFS
+`trip_short_name`. If 511 omits that trip reference, the aimed arrival time is
+matched against the same stop's GTFS time. Schedule fallback rows use that
+stop-and-time mapping directly. The November 2026 feed's `trip_id` values match
+its public `trip_short_name` values, but the mapping is stored explicitly so a
+later feed can keep working if those fields diverge. The number and time are
+shown together for each individual stop call; the display does not infer a
+train number from `VehicleRef`.
+
+The current mapping was generated from the [Caltrain GTFS download linked by
+Caltrain](https://www.caltrain.com/developer-resources). GTFS defines the
+public trip name in `trip_short_name`; 511 defines
+`DatedVehicleJourneyRef` as the trip ID. Refresh both checked-in Caltrain data
+files together when updating the feed.
+
+## HCC and FCC
+
+HCC (Hillsdale Caltrain Commuter, RTPI route 6795) and FCC (Foster City
+Commuter, RTPI route 6125) use the Peninsula Shuttles RTPI API for live
+predictions. The phone resolves RTPI stop IDs from each route's stops list and
+keeps the mapping in local storage. The app's stable stop codes and locations
+come from the shuttle GTFS stop list; the arrival fallback times come from the
+published Commute.org tables.
+
+The schedules in `transitScheduleData.js` were read from the current [HCC
+schedule](https://commute.org/route/hillsdale-caltrain-commuter/) and [FCC
+schedule](https://commute.org/route/foster-city-commuter/) on 2026-12-20.
+Both routes run weekdays only. FCC's posted holiday closure dates are included
+in its fallback, and its 353 Lakeside stop is omitted while Commute.org's
+current service notice lists it out of service. Their shared Hillsdale Caltrain
+stop appears once: as HCC or FCC when only that toggle is enabled, and as GCC
+when both are enabled. GCC arrivals combine predictions from both routes; the
+FCC schedule fallback keeps the published A1/B1/A2/B2 run labels. The FCC AM
+and PM Vintage Park schedule entries use one displayed stop while retaining
+both physical coordinates for nearby distance ranking and querying both stop
+IDs for arrivals. HCC/FCC stop candidates are searched within at least 50 km
+so the remote shuttle stops remain discoverable when the general nearby radius
+is set to its 4 km maximum. HCC and FCC schedule times are merged by time, so
+the app chooses the next AM or PM run automatically.
+
+These static tables can lag a schedule change or a same-day disruption. Their
+gray minute values distinguish estimates from live predictions.
+
+## SamTrans 251
+
+Only stop IDs **341955** (Fasion Island Blvd & Bridgepointe Cir) and **341949**
+(28th Ave & Hillsdale Station) use this schedule fallback. The checked-in
+times come from the 511 SamTrans GTFS feed version 2026-12-16, with service
+dates 2026-11-15 through 2027-06-19. Weekday, Saturday, Sunday, and Sunday
+holiday service are kept separately. The source supplies seconds; the app
+stores the published minute at each stop.
+
+At these two stops, route 251 schedule-only arrivals use the gray left-column
+minute. A reliable live estimate keeps its minute on the left and shows a gray
+schedule minute after `251` only when the difference exceeds two minutes. The
+same 251 service at stop 341949 is also included in the arrivals screen opened
+from the shared HCC/FCC/GCC Hillsdale shuttle stop (`4208876`), whether one or
+both shuttle toggles are enabled. When a 251 arrival is available, at least
+one is kept in each requested arrivals page, even when earlier shuttle
+departures would otherwise fill the page.

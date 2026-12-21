@@ -145,12 +145,15 @@ const AGENCY_COLORS = {
                                        // blue, but BART/SamTrans already own
                                        // blue and AC owns green — teal keeps the
                                        // code distinct and reads as water/ferry)
-  CC: render.makeColor(122, 20, 46)    // County Connection burgundy (its
+  CC: render.makeColor(122, 20, 46),   // County Connection burgundy (its
                                        // livery is burgundy and gold; gold is
                                        // too light to hold up as 14px text on
                                        // white, so burgundy alone carries the
                                        // brand, same tradeoff as every other
                                        // single-color approximation here)
+  HCC: render.makeColor(0, 192, 254),
+  FCC: render.makeColor(128, 247, 115),
+  GCC: render.makeColor(64, 220, 185)
 };
 
 // Separator the phone puts before a stop's direction letter ("Bayshore · N").
@@ -260,6 +263,10 @@ const NOW_SLIVER_X = NOW_X + 41;
 // any 3-digit (>99) wait, the only two cases that use fontNarrow here.
 const NARROW_Y_SHIFT = 3;
 const ARRIVAL_TEXT_W = render.width - ARRIVAL_TEXT_X - 4;
+const SCHEDULE_GAP = render.getTextWidth("M", fontLine);
+const SCHEDULE_MIN_W = render.getTextWidth("888", fontNarrow);
+const SCHEDULE_LINE_W = ARRIVAL_TEXT_W - SCHEDULE_GAP - SCHEDULE_MIN_W;
+const TRAIN_LABEL_GAP = render.getTextWidth(" ", fontLine);
 // Header title budget. The title is centered, so this is what decides when a
 // stop name ellipsizes: 6 px of margin per side (same as the row margin), plus
 // room for the "…" busy indicator, which drawHeader() draws immediately after
@@ -345,7 +352,7 @@ const state = {
   stop: null,                 // stop shown on the ARRIVALS screen
   stopTitle: undefined,       // ARRIVALS header text; undefined = needs fitting
   stopIsFav: false,           // cached — reading favorites re-parses JSON, keep out of draw()
-  arrivals: [],               // [{line, dest, min, whenMs, + display fields fitted in draw()}]
+  arrivals: [],               // [{line, dest, min, s?, whenMs, + display fields fitted in draw()}]
   arrivalsAt: 0,              // Date.now() when the shown arrivals were fetched —
                               // the anchor the offline countdown ticks against.
                               // Each arrival carries a.whenMs (absolute due time
@@ -410,6 +417,7 @@ const state = {
   refreshTimer: null,
   nearbyPending: false,       // in-flight guard — see fetchNearby()
   moreExhausted: false,       // list "load more" reached the end (no more stops)
+  morePage: 0,
   moreOff: 0,                 // non-favorite stops LOADED so far — the pagination
                               // cursor. Not rows.length: trimRetained() evicts
                               // rows off the top, and pagination must not rewind
@@ -454,11 +462,16 @@ const state = {
 // parsing the next response beside it (playbook §B). Text fitting happens
 // lazily in draw() — fitVisibleRows().
 function setRowsFromResponse(list) {
-  state.rows = list.map(r => ({
-    agency: r.a, code: r.c, name: r.n, sub: r.s, fav: !!r.f, dim: !!r.m
-  }));
+  state.rows = list.map(r => {
+    const row = {
+      agency: r.a, code: r.c, name: r.n, sub: r.s, fav: !!r.f, dim: !!r.m
+    };
+    if (r.d) row.displayAgency = r.d;
+    return row;
+  });
   if (state.sel >= state.rows.length) state.sel = Math.max(0, state.rows.length - 1);
   state.moreExhausted = false; // a full (re)load resets "load more" pagination
+  state.morePage = 0;
   state.paginated = false;     // this IS page-0 again — the cursor is back in range
   // Re-seed the pagination cursor from what this list actually contains: the
   // nearby block is everything AFTER the leading favorites block, which is not
@@ -532,9 +545,10 @@ function fitVisibleRows() {
         // here and fit the remainder to what's left. The phone always builds
         // the subtitle as agency + the rest ("SF · 320 m · IB · 14,49"), so
         // slicing the code's length off the front is exact.
-        row.agencyW = render.getTextWidth(row.agency, fontAgency);
+        const displayAgency = row.displayAgency || row.agency;
+        row.agencyW = render.getTextWidth(displayAgency, fontAgency);
         row.subtitle = ellipsize(
-          row.sub.slice(row.agency.length), fontSub, LIST_TEXT_W - row.agencyW
+          row.sub.slice(displayAgency.length), fontSub, LIST_TEXT_W - row.agencyW
         );
       }
     } else if (row.title !== undefined) {
@@ -641,7 +655,8 @@ function draw() {
         // selection is white-on-accent (a dark brand blue on the blue bar
         // would be unreadable) and a dimmed row stays uniformly gray, which is
         // the whole signal that nothing is arriving there.
-        const agFg = selected || row.dim ? sub : (AGENCY_COLORS[row.agency] || sub);
+        const displayAgency = row.displayAgency || row.agency;
+        const agFg = selected || row.dim ? sub : (AGENCY_COLORS[displayAgency] || sub);
         // Star: amber on any ordinary row, white when selected. It does NOT
         // gray out with a dimmed row — being a favorite has nothing to do with
         // whether a bus is coming, and the star is what you scan the list for.
@@ -667,7 +682,7 @@ function draw() {
           render.drawText(row.token, fontRow, selected ? WHITE : TOKEN_GRAY,
                           row.tokenX, y + 2);
         }
-        render.drawText(row.agency, fontAgency, agFg, 6, y + 22);
+        render.drawText(displayAgency, fontAgency, agFg, 6, y + 22);
         render.drawText(row.subtitle, fontSub, sub, 6 + row.agencyW, y + 22);
       }
     }
@@ -714,8 +729,26 @@ function draw() {
           a.minX = ARRIVAL_MIN_EDGE - render.getTextWidth(a.minStr, a.minFont);
           if (a.minFont === fontNarrow) a.minX += 1;
           if (a.min % 10 === 1) a.minX += 2;
-          a.lineText = ellipsize(a.line, fontLine, ARRIVAL_TEXT_W);
+          if (a.t) {
+            a.trainX = ARRIVAL_TEXT_X + render.getTextWidth(a.trainText, fontLine) +
+              TRAIN_LABEL_GAP;
+            const hasScheduleDiff = a.q !== undefined && a.q !== null;
+            const lineBudget = hasScheduleDiff
+              ? SCHEDULE_LINE_W - render.getTextWidth(a.trainText, fontLine) - TRAIN_LABEL_GAP
+              : ARRIVAL_TEXT_W - render.getTextWidth(a.trainText, fontLine) - TRAIN_LABEL_GAP;
+            a.lineText = ellipsize(a.line, fontAgency, lineBudget);
+          } else {
+            a.lineText = ellipsize(a.line, fontLine,
+              a.q !== undefined && a.q !== null ? SCHEDULE_LINE_W : ARRIVAL_TEXT_W);
+          }
           a.destText = ellipsize(a.dest, fontSub, ARRIVAL_TEXT_W);
+          if (a.q !== undefined && a.q !== null) {
+            a.scheduleMinX = ARRIVAL_TEXT_X +
+              (a.t
+                ? render.getTextWidth(a.trainText, fontLine) + TRAIN_LABEL_GAP +
+                  render.getTextWidth(a.lineText, fontAgency)
+                : render.getTextWidth(a.lineText, fontLine)) + SCHEDULE_GAP;
+          }
           a.minDirty = false;
         } else if (a.minDirty) {
           // Countdown ticked (tickArrivals): only the minute changed, so
@@ -733,7 +766,9 @@ function draw() {
         // already reading it — a selection bar would recolor it instead.
         // Three comparisons against constants; allocates nothing.
         const off = state.selLine !== "" && a.line !== state.selLine;
-        const minFg = off ? BLACK_DIM : BLACK;
+        const minFg = a.s
+          ? (off ? SUB_GRAY_DIM : GRAY)
+          : (off ? BLACK_DIM : BLACK);
         if (a.min <= 0) {
           // Kerned split draw + stroke-completing sliver; see the NOW_*
           // constants. Allocation-free: fixed literals and constants.
@@ -744,7 +779,20 @@ function draw() {
           render.drawText(a.minStr, a.minFont, minFg,
                           a.minX, a.minFont === fontNarrow ? y + NARROW_Y_SHIFT : y);
         }
-        render.drawText(a.lineText, fontLine, off ? a.lineDim : a.lineColor, ARRIVAL_TEXT_X, y);
+        if (a.t) {
+          render.drawText(a.trainText, fontLine,
+                          off ? a.lineDim : a.lineColor, ARRIVAL_TEXT_X, y);
+          render.drawText(a.lineText, fontAgency,
+                          off ? a.lineDim : a.lineColor, a.trainX, y + 5);
+        } else {
+          render.drawText(a.lineText, fontLine,
+                          off ? a.lineDim : a.lineColor, ARRIVAL_TEXT_X, y);
+        }
+        if (a.q !== undefined && a.q !== null) {
+          render.drawText(a.scheduleMinStr, fontNarrow,
+                          off ? SUB_GRAY_DIM : GRAY,
+                          a.scheduleMinX, y + NARROW_Y_SHIFT);
+        }
         render.drawText(a.destText, fontSub, off ? SUB_GRAY_DIM : SUB_GRAY, ARRIVAL_TEXT_X, y + 26);
         y += ARRIVAL_ROW_H;
       }
@@ -859,9 +907,14 @@ function prepareArrivals(list) {
     // collapse every arrival onto the same instant.
     if (a.whenMs === undefined) a.whenMs = state.arrivalsAt + a.min * 60000;
     a.minStr = a.min <= 0 ? "Now" : String(a.min);
+    if (a.q !== undefined && a.q !== null) {
+      const scheduleMin = Math.max(0, Math.round((a.q - Date.now()) / 60000));
+      a.scheduleMinStr = scheduleMin <= 0 ? "Now" : String(scheduleMin);
+    }
+    if (a.t) a.trainText = String(a.t);
     // The phone does not cap `min`, so infrequent/late-night service really
     // does send 100+; three Leco-Bold 26 digits run into the route text.
-    a.minFont = (a.min <= 0 || a.min > 99) ? fontNarrow : fontBig;
+    a.minFont = (a.s || a.min <= 0 || a.min > 99) ? fontNarrow : fontBig;
     const ci = colorIndexForLine(a.line);
     a.lineColor = (a.k && LINE_COLOR_CODES[a.k]) || LINE_COLORS[ci];
     // Its 50%-over-white twin, precomputed here so the cursor can background a
@@ -895,8 +948,12 @@ function tickArrivals() {
     if (m !== a.min) {
       a.min = m;
       a.minStr = m <= 0 ? "Now" : String(m);
-      a.minFont = (m <= 0 || m > 99) ? fontNarrow : fontBig;
+      a.minFont = (a.s || m <= 0 || m > 99) ? fontNarrow : fontBig;
       a.minDirty = true;          // draw() recomputes a.minX in-frame
+    }
+    if (a.q !== undefined && a.q !== null) {
+      const scheduleMin = Math.max(0, Math.round((a.q - now) / 60000));
+      a.scheduleMinStr = scheduleMin <= 0 ? "Now" : String(scheduleMin);
     }
   }
   // A refresh that reordered by min happens on the phone; a pure tick-down keeps
@@ -1038,14 +1095,8 @@ function scheduleRevalidate() {
   }, REVALIDATE_DELAY_MS);
 }
 
-// "Load more stops": append the next page of farther non-favorite stops. The
-// phone paginates from state.moreOff and widens its search radius each page,
-// so Down at the bottom always has somewhere farther to look. Loading is
-// UNLIMITED; retention is not — trimRetained() evicts off the top to hold the
-// list at LIST_RETAIN_MAX. The only stop condition is the phone returning an
-// empty page, which now means "nothing left within 200 km", not "past the
-// fixed 5 km radius". Reuses the nearby in-flight guard so it can't stack
-// with a refresh.
+// "Load more stops": append farther rows while keeping the retained list
+// bounded. Reuses the nearby in-flight guard so it can't stack with refresh.
 function fetchMore() {
   if (state.nearbyPending || state.moreExhausted) return;
   state.nearbyPending = true;
@@ -1054,19 +1105,31 @@ function fetchMore() {
   // "connected" handler. A voluntary refresh (Up-at-top, or a settings change)
   // still reloads and re-baselines page-0, which clears this flag.
   state.paginated = true;
-  protocol.moreStops(state.moreOff)
+  protocol.moreStops(state.moreOff, state.morePage)
     .then(resp => {
       state.nearbyPending = false;
       const more = resp.rows || [];
-      if (!more.length) { state.moreExhausted = true; return; }
+      if (!more.length) {
+        if (resp.more) {
+          state.morePage++;
+          fetchMore();
+        } else {
+          state.moreExhausted = true;
+        }
+        return;
+      }
+      state.morePage++;
+      state.status = "";
       for (const r of more) {
         // A load-more row CAN be a favorite (one past the hide line, which
         // never made the favorites block) and must show its star. It does not
         // disturb the cursor below: the phone's `off` counts rows handed over,
         // starred or not, so this advances by more.length either way.
-        state.rows.push({
+        const row = {
           agency: r.a, code: r.c, name: r.n, sub: r.s, fav: !!r.f, dim: !!r.m
-        });
+        };
+        if (r.d) row.displayAgency = r.d;
+        state.rows.push(row);
       }
       state.moreOff += more.length; // cursor advances even when rows are evicted
       trimRetained();
@@ -1485,7 +1548,7 @@ new Button({
       } else if (type === "down") {
         if (state.sel < state.rows.length - 1) {
           state.sel++; clampScroll(); draw();
-        } else if (state.rows.length) {
+        } else if (state.rows.length || state.status === "No stops nearby") {
           fetchMore(); // at the bottom: append more (farther) stops
         }
       } else if (type === "select" && state.rows.length) {

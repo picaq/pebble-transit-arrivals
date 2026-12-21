@@ -4,9 +4,9 @@
 Live Bay Area transit arrivals and departures on your wrist,
 the watch shows nearby stops (plus your ★ favorites), and opening a stop shows
 live predictions that refresh automatically. Supports **SF Muni, BART,
-AC Transit, Golden Gate Transit, SamTrans, and SF Bay Ferry** out of the box via the free
-511.org regional API, with a settings toggle for each and a field to add any
-other 511 operator (Caltrain, VTA, WETA ferries, …).
+Caltrain, HCC and FCC shuttles, AC Transit, Golden Gate Transit, SamTrans,
+and SF Bay Ferry**. 511.org provides live data for its agencies; Caltrain,
+HCC, and FCC also have clearly marked schedule fallbacks.
 
 
 <table align="center">
@@ -32,10 +32,13 @@ other 511 operator (Caltrain, VTA, WETA ferries, …).
 | `SB` | SF Bay Ferry (WETA) | Ferry |
 | `CC` | County Connection (CCCTA) | Bus |
 | `CT` | Caltrain | Commuter rail |
+| `HCC` | Hillsdale Caltrain Commuter Shuttle | Shuttle |
+| `FCC` | Foster City Commuter Shuttle | Shuttle |
 
-The first six are built-in toggles in settings; `CC`, `CT`, and any other
+The built-in agencies have settings toggles; `CC` and any other
 [511 operator code](https://511.org/open-data/transit) go in the “Extra
-agency codes” field. Only `SF`, `BA`, `CT`, `AC`, `GG`, `SM`, `SB`, and `CC`
+agency codes” field. HCC and FCC use Peninsula Shuttles RTPI and do not need
+a 511 API key. Only `SF`, `BA`, `CT`, `AC`, `GG`, `SM`, `SB`, and `CC`
 get a brand color on the list screen (`AGENCY_COLORS`, `design.md` §5) —
 every other extra code still works, just drawn in gray.
 
@@ -50,6 +53,7 @@ Pebble’s modern **Alloy** framework (no C required).
 ├── AGENTS.md                 ← primary agent development guide
 ├── package.json              ← app manifest (name, UUID, message keys)
 ├── docs/511-API-NOTES.md     ← transit API reference & quirks
+├── docs/TRANSIT-SCHEDULES.md ← schedule fallback sources and update dates
 ├── docs/ARCHITECTURE-AND-MEMORY.md ← why the watch is a thin client (READ ME)
 ├── docs/WATCH-DEBUGGING-PLAYBOOK.md ← crash debugging decision tree
 └── src/
@@ -61,7 +65,11 @@ Pebble’s modern **Alloy** framework (no C required).
     └── pkjs/                 ← runs ON YOUR PHONE (everything else)
         ├── index.js          ← settings + favorites + geolocation + router
         ├── config.js         ← settings page (Clay)
-        └── transit511.js     ← 511.org client (nearby stops, arrivals)
+        ├── transit.js        ← provider dispatcher
+        ├── transit511.js     ← 511.org client
+        ├── transitCommute.js ← Peninsula Shuttles RTPI client
+        ├── transitSchedule.js ← schedule fallback logic
+        └── transitScheduleData.js ← checked-in schedules and stop locations
 ```
 
 **Why is the watch side so small?** The watch’s JS VM gets 32 KB for
@@ -145,7 +153,7 @@ pebble package install @rebble/clay            # settings page
 (The app takes its location fix on the phone via PebbleKit JS
 `navigator.geolocation`, so `@moddable/pebbleproxy` is no longer needed.)
 
-### 4. Get a free 511.org API key
+### 4. Get a free 511.org API key (for 511 agencies)
 
 1. Request a token at https://511.org/open-data/token (email verification).
 2. The key arrives by email. **Do not commit it to the repo.** Copy
@@ -170,6 +178,9 @@ pebble package install @rebble/clay            # settings page
    host). This is purely a local dev convenience — the key you actually
    ship with is whatever’s saved via the settings page (step 6), and it’s
    stored only on your phone, never on the watch or in the repo.
+
+HCC and FCC shuttle predictions and schedule fallbacks do not use this key.
+If those are the only agencies you enable, the key can stay blank.
 
 Note the default limit: **60 API requests per hour per key**. The app is
 designed around this (stop lists cached for 7 days; arrivals refresh at most
@@ -205,7 +216,7 @@ location; on real hardware your phone’s GPS is used.
    ```
 
 3. In the Pebble phone app, open Transit Minute’s **settings (gear icon)**,
-   enter your 511 API key, pick your agencies, save.
+   enter your 511 API key if using 511 agencies, pick your agencies, save.
 
 **Rebuilding after code changes:** once the app is already installed on your
 watch, pushing an update is the same install command — no uninstall step
@@ -399,13 +410,13 @@ setup/environment issues.
 
 ## Extending
 
-- **More agencies (Bay Area):** Caltrain has its own toggle. Type other 511
-  operator codes (e.g. `SC` for VTA) into the “Extra agency codes” setting;
-  no code changes are needed.
+- **More agencies (Bay Area):** Caltrain, HCC, and FCC have their own toggles.
+  Type other 511 operator codes (e.g. `SC` for VTA) into the “Extra agency
+  codes” setting; no code changes are needed.
 - **Other regions / providers:** implement a sibling of
-  `src/pkjs/transit511.js` exporting `findNearbyStops()` and `getArrivals()`
-  with the same shapes, then switch providers in `src/pkjs/index.js`. The
-  watch code is provider-agnostic.
+  `src/pkjs/transit511.js` exporting `findNearbyStops()`, `getArrivals()`,
+  `getFavoriteStatus()`, and `getStopInfo()`, then route it in
+  `src/pkjs/transit.js`. The watch code is provider-agnostic.
 - **New features with Claude:** open this repo and point Claude at
   `AGENTS.md`. It encodes the environment rules (two JS runtimes, manifest
   modules, message-size limits, rate-limit budget) plus a pre-flight
@@ -414,4 +425,6 @@ setup/environment issues.
 ## Data attribution
 
 Transit data © 511 SF Bay / Metropolitan Transportation Commission.
+Caltrain schedule data © Peninsula Corridor Joint Powers Board. Shuttle
+schedule and RTPI data © Commute.org and Peninsula Shuttles.
 511.org requires acknowledgement as the data provider in published apps.
