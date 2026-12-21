@@ -59,11 +59,8 @@ var SETTINGS_KEY = "settings.v1";
 // localSecrets.apiKey is a local dev convenience (see scripts/inject-api-key.js
 // and .env.example) — seeds the settings page before you've saved anything
 // via Clay. It is never committed; on a fresh clone it's "".
-// Agencies with a dedicated toggle on the settings page. Anything else in
-// settings.agencies (CT = Caltrain, SC = VTA, …) came from the ExtraAgencies
-// free-text field, and both halves of the Clay round trip — filling the field
-// in showConfiguration and re-reading it in webviewclosed — key off this list.
-var TOGGLED_AGENCIES = ["SF", "BA", "AC", "GG", "SM", "SB"];
+// Agencies with a dedicated toggle on the settings page.
+var TOGGLED_AGENCIES = ["SF", "BA", "CT", "AC", "GG", "SM", "SB"];
 
 var DEFAULT_SETTINGS = {
   apiKey: localSecrets.apiKey || "",
@@ -83,7 +80,7 @@ var DEFAULT_SETTINGS = {
 var FAVS_KEY = "favorites.v1";
 // Storage cap, not a display cap — unfavoriting hides rather than deletes,
 // so hidden records accumulate here until trashed from the settings page.
-var MAX_FAVORITES = 20;
+var MAX_FAVORITES = 100;
 
 function loadFavs() {
   try {
@@ -414,14 +411,11 @@ Pebble.addEventListener("showConfiguration", function () {
   clay.setSettings("ApiKey", s.apiKey);
   clay.setSettings("AgencySF", s.agencies.indexOf("SF") >= 0);
   clay.setSettings("AgencyBA", s.agencies.indexOf("BA") >= 0);
+  clay.setSettings("AgencyCT", s.agencies.indexOf("CT") >= 0);
   clay.setSettings("AgencyAC", s.agencies.indexOf("AC") >= 0);
   clay.setSettings("AgencyGG", s.agencies.indexOf("GG") >= 0);
   clay.setSettings("AgencySM", s.agencies.indexOf("SM") >= 0);
   clay.setSettings("AgencySB", s.agencies.indexOf("SB") >= 0);
-  // Everything not covered by a toggle above (CT, SC, …) goes back into the
-  // free-text field. Without this the field renders EMPTY however many extra
-  // agencies are saved, and the next save reads it as "" — silently dropping
-  // Caltrain from settings.agencies, which is the only way it is ever added.
   clay.setSettings("ExtraAgencies", s.agencies.filter(function (code) {
     return TOGGLED_AGENCIES.indexOf(code) < 0;
   }).join(","));
@@ -488,6 +482,7 @@ Pebble.addEventListener("webviewclosed", function (e) {
   var agencies = [];
   if (val("AgencySF", true)) agencies.push("SF");
   if (val("AgencyBA", true)) agencies.push("BA");
+  if (val("AgencyCT", true)) agencies.push("CT");
   if (val("AgencyAC", true)) agencies.push("AC");
   if (val("AgencyGG", true)) agencies.push("GG");
   if (val("AgencySM", true)) agencies.push("SM");

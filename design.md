@@ -8,7 +8,7 @@ approximate (as of 2026-07-08); the constant names are the stable anchors.
 update this file in the same commit.
 
 Two hard constraints apply to almost everything below (details in
-CLAUDE.md §11–12 and `docs/WATCH-DEBUGGING-PLAYBOOK.md`):
+AGENTS.md §11–12 and `docs/WATCH-DEBUGGING-PLAYBOOK.md`):
 
 1. **`draw()` allocates nothing.** New styles must not add string
    concatenation, object creation, or storage reads to the draw path —
@@ -33,7 +33,7 @@ has been asked of the phone — see §13.
 
 All rendering is Poco (immediate mode, full redraw) in
 `src/embeddedjs/main.js`. Switching to Piu is possible but is an
-architecture change, not a style tweak (CLAUDE.md §4). The watch is a pure
+architecture change, not a style tweak (AGENTS.md §4). The watch is a pure
 thin client: rows arrive from the phone pre-merged, pre-sorted, and
 pre-formatted (including the ★ `f` flag and dim `m` flag); the watch only
 fits text to the screen and handles buttons.
@@ -67,7 +67,7 @@ hardcoded text y-offsets in `draw()` (`y + 2`, `y + 22`, `y + 26`).
 | `LINE_COLORS` | 6 colors: blue, red, green, purple, orange, teal | Route numbers without a color code, assigned by string hash (`colorForLine`) so e.g. “38” vs “38R” read apart |
 | `LINE_COLOR_CODES` | g 0,140,60 · y 215,170,0 · r 200,30,30 · o 210,110,0 · b 0,90,200 | Route names whose arrival carries a color code `k` from the phone — today that’s BART’s color-named lines, drawn in their line color (full name on the arrivals screen). Yellow is darkened for readability on white |
 | `AGENCY_COLORS` | SF 198,12,48 (Muni red) · BA 0,100,164 (BART blue) · CT 227,24,55 (Caltrain red) · AC 0,131,62 (AC Transit green) · GG 200,70,30 (Golden Gate orange) · SM 0,87,158 (SamTrans blue) · SB 0,150,160 (SF Bay Ferry teal — its livery is a blue, but BART/SamTrans already read as blue and AC as green, so a teal keeps the code distinct and evokes water) · CC 122,20,46 (County Connection burgundy — its livery is burgundy and gold, but gold can’t hold up as 14px text on white, so burgundy alone carries the brand) | The **agency code leading each list subtitle**, drawn in that operator’s brand color so “which system is this” reads before the text does. Approximations of each livery/wordmark, darkened where needed to stay legible as 14px text on white. Muni and Caltrain are both genuinely red, BART and SamTrans both genuinely blue — the two-letter **code** identifies the agency and the color only reinforces it. Applied **only on an ordinary row**: a selected row is white-on-accent (a dark brand blue on the blue bar would be unreadable) and a dimmed row stays uniformly gray, which is the entire signal that nothing is arriving. Unlisted agencies (any `ExtraAgencies` code) fall back to `SUB_GRAY`. Costs one precomputed row field (`row.agencyW`) so `draw()` still allocates nothing |
-| `STAR_COLOR` | 240,165,15 (amber) | The favorite ★ on a list row, drawn as its own piece of the title so it can carry its own color — midway between yellow and orange, dark enough to hold up as a glyph on white. White when the row is selected (readable on the accent bar). It does **NOT** gray out on a dimmed row: being a favorite has nothing to do with whether a bus is coming, and the star is what you scan the list for |
+| `STAR_COLOR` | 240,165,15 (amber) | The favorite ★ on a list row, drawn as its own piece of the title so it can carry its own color — midway between yellow and orange, dark enough to hold up as a glyph on white. White when the row is selected (readable on the accent bar), and **red (`OFFLINE_MARK_RED`) while the list came out of watch storage** (`state.listText`, the same condition that puts “Saved list Nm ago” in the header): the list has no footer band to carry the offline mark — five 40 px rows fill the screen — so the signal rides the one thing already colored and already scanned for. Same red as the arrivals mark, so “red means these numbers may have gone by” reads the same on both screens. It does **NOT** gray out on a dimmed row: being a favorite has nothing to do with whether a bus is coming, and the star is what you scan the list for |
 | `LINE_COLORS_DIM` / `LINE_COLOR_CODES_DIM` / `BLACK_DIM` / `SUB_GRAY_DIM` | each source color blended halfway to white (`dim50()`) | The arrival rows **not** on the selected route, once holding Down has revealed the cursor (§6). Dimming the rest rather than highlighting one keeps the route you care about rendered exactly as you were already reading it — a selection bar would recolor the very thing you picked. A single flat gray was tried twice and rejected on hardware: it read far dimmer on the panel than in a screenshot, and it threw away the hue that tells the routes apart. Blending each color 50% toward white keeps every route its own color and only backs it off, which is the point — you are picking one route, not hiding the others, and those times are still why you opened the screen. Precomputed index-for-index with the live palettes so `draw()` picks one with a comparison |
 | `OFFLINE_MARK_RED` | 220,30,30 | The **X** in front of the offline footer. The wording alone was easy to miss on hardware — stale times look exactly as authoritative as live ones, and the footer line cycles through several other hints. Red is the only channel on that line that says “these may be wrong” before you read it. An ASCII **X**, not ✕ or an emoji: the system bitmap font draws a glyph it lacks as tofu or nothing |
 | `TOKEN_GRAY` | = `GRAY` (120,120,120) | The trailing direction token and its middot (“ · N”, “ · I”), drawn as its own piece of the title. It identifies the stop but is not part of what the stop is *called*, and at full black it competed with the name. White when selected |
@@ -96,7 +96,7 @@ white text.
 | `NARROW_Y_SHIFT` | `3` px | Vertical drop applied to every `fontNarrow` draw in the arrivals row (“Now” and any 3-digit/100+ minute wait) so its baseline lines up with the route number/code (`fontLine`) beside it — `fontNarrow` (Leco-Bold 20) sits shorter than `fontLine`/`fontBig` (24/26) at the same `y` (user-tuned, 2026-07-12) |
 
 Everything derives from `screen.width`/`screen.height` — keep it that way
-(no absolute pixel positions; CLAUDE.md §12 item 7). Footer hint draws at
+(no absolute pixel positions; AGENTS.md §12 item 7). Footer hint draws at
 `screen.height − 18` and can overlap the last arrivals row on busy stops;
 the arrivals loop only breaks when a row would overflow the screen, not
 when it would hit the footer.
@@ -127,7 +127,7 @@ from ~124 B to ~1.9 KB after the switch). `timeX` is remeasured in-frame
 |---|---|
 | Header title “Transit Minute” (+ “…” appended after the title while a refresh is in flight — both screens, the arrivals header gets it too; “…” because its glyph is proven in Gothic-Bold 18; arrow glyphs like ↻ are not in the font and render blank) | `drawHeader()` / `drawHeaderBusy()`, `main.js` |
 | “★ hold Select to unfavorite” / “Select to ★ favorite” | `HINT_IS_FAV` / `HINT_NOT_FAV`, `main.js` |
-| “X Offline · updated Nm ago” (arrivals footer, replaces the favorite hint while showing last-known arrivals with no network; N = whole minutes since fetch). The leading **X is red** (`OFFLINE_MARK_RED`) and bold; the wording after it stays gray | `OFFLINE_MARK` drawn at x=6 in `fontAgency`, then `OFFLINE_PREFIX` + age at `OFFLINE_TEXT_X`, built in `buildOfflineText()` / `tickArrivals()`, `main.js` (both precomputed, off the draw path) |
+| “X Offline · updated Nm ago” (arrivals footer, replaces the favorite hint while showing last-known arrivals with no network; N = whole minutes since fetch). The leading **X is red** (`OFFLINE_MARK_RED`) and bold; the wording after it stays gray. The mark leads **whichever line the footer is showing** while offline — “Pinned”, “Unpinned”, the route hints, the favorite hint — not only this one: every one of them sits above times that may already have gone by, and they read exactly as confident offline as online. The text shifts right by the mark’s width (`OFFLINE_TEXT_X`) | `OFFLINE_MARK` drawn at x=6 in `fontAgency`, then `OFFLINE_PREFIX` + age at `OFFLINE_TEXT_X`, built in `buildOfflineText()` / `tickArrivals()`, `main.js` (both precomputed, off the draw path) |
 | “Hold Back to pin this route” (arrivals footer, while a route cursor is showing — outranks both the offline age and the favorite hint, since the cursor is the choice you most recently made) | `HINT_SELECTED`, `main.js` |
 | “Location Nm old” (LIST **header**, replacing “Transit Minute” whenever the rows response carried `fix` — the phone could not get a live position and ranked the stops from a remembered one, N minutes ago). It takes the header rather than a footer because the list has no spare band: five 40 px rows fill the screen under the header, so anything drawn at the bottom lands on the last row’s subtitle | `FIX_PREFIX` + age + `FIX_SUFFIX`, built once per response in `fetchNearby()`, `main.js` (precomputed into `state.fixText`, off the draw path) |
 | “No live data” (arrivals body, when the last-known arrivals all age out while offline) | `tickArrivals()`, `main.js` |
@@ -154,7 +154,7 @@ changes belong on the phone, not the watch (thin-client rule).
 | Down | Move selection down; **at bottom: load more stops** — append the next page of farther stops (`fetchMore()` → phone `buildMoreRows`), up to `MAX_LIST_ROWS`=14 total, no refresh | Scroll down; **at bottom: load more arrival times** — raise the requested count (`state.arrLimit`, +`ARR_STEP` up to `ARR_MAX`=10), no refresh. **HOLD 0.5 s (`LONGPRESS_MS`): reveal the route cursor** — armed alongside the tap action rather than instead of it (the same shape as Select’s unfavorite), so a hold scrolls a row and then puts the cursor on it. With the cursor showing, Down moves it and scrolls only when it would leave the window. The screen is a readout by default: a cursor nobody asked for implies a choice that is not there |
 | Select | Open arrivals for highlighted stop | **Tap to ★ favorite; HOLD 0.5 s (`LONGPRESS_MS`) to unfavorite** — a stray tap on a starred stop does nothing (accidental unfavorites during fast use prompted this). The unfavorite fires **mid-hold at the threshold** (a `Timer` armed on press, cancelled by early release), so the footer hint flips while the button is still down; releasing early cancels. Toggles **visibility** only (never deletes) via a `fav` request to the **phone** (which owns the list). The request carries the state it wants (`w:1`/`w:0`, `protocol.setFav`), **not a flip** — it used to be a blind toggle of whatever the phone had stored, so a watch showing a stale ★ flag would *unstar* the stop the user was trying to star (see §8) |
 | Back | **Tap: exit app** (`exitApp()`) — a bare `watch.exit()`. It does NOT unpin — having a second, invisible unpin (quitting from the root) silently threw pins away | **Tap: put the route cursor away, or return to the list** if there is no cursor. Resolves on RELEASE, not on press — that is what leaves room for Up to join it and form the chord |
-| **Back + Up together** | **Exit, KEEPING the pin** (`state.backHeld` + `state.upHeld`, checked before any per-screen handling; the releases that follow are swallowed via `state.chordFired`) | Same |
+| **Up + Back together** | **Exit, KEEPING the pin** (`state.backHeld` + `state.upHeld`, checked before any per-screen handling; the releases that follow are swallowed via `state.chordFired`) | Same |
 
 Neither screen refreshes on **Down** anymore (it was a wasted API call): Down
 always means “show me more” — more stops (wider radius) on the list, more
@@ -179,7 +179,7 @@ request **must** keep its in-flight guard (`state.nearbyPending`,
 `state.arrivalsPending`, `state.favPending`) **and** a cooldown when the
 response can arrive faster than a human can press (guards serialize, they
 don’t rate-limit) — button-mashing without them has crashed the watch
-(CLAUDE.md §12 item 12; playbook §B/§G). Beneath all of that, protocol.js
+(AGENTS.md §12 item 12; playbook §B/§G). Beneath all of that, protocol.js
 **serializes every request** — one on the wire at a time, the rest queued
 (playbook §B, twelfth recurrence) — so rapid cross-action presses (e.g.
 open a stop, then instantly favorite it) cost a moment of latency rather
@@ -205,7 +205,7 @@ than concurrent memory.
 **Rate-limit math before changing any of these:** 511 allows 60
 requests/hour total. The 60 s auto-refresh + 45 s cache pair means one
 open arrivals screen costs ≤ 60/hr worst case by itself — shortening
-either value can blow the budget (CLAUDE.md §12 item 6). Cached arrivals
+either value can blow the budget (AGENTS.md §12 item 6). Cached arrivals
 still tick down correctly (absolute times recomputed at serve time), so a
 longer cache degrades freshness less than you’d expect.
 
@@ -222,14 +222,14 @@ toggles, confirmed by a dialog at save time (`clayCustomFn`).
 
 | Behavior | Value | Where |
 |---|---|---|
-| Max favorites stored | 20 (storage cap — hidden records accumulate until trashed) | `MAX_FAVORITES`, `index.js` |
+| Max favorites stored | 100 (storage cap — hidden records accumulate until trashed; only the 10 nearest can appear in the opening favorites block) | `MAX_FAVORITES`, `index.js` |
 | Hide a favorite from the list | (a) farther than `hideFavKm` setting (default 19 km / ~12 mi) — **× `railRadiusX` for a rail favorite** (a `RAIL_AGENCIES` stop or one at a `METRO_HUBS` station, see §9; `stopScale()` gives the per-stop reach and `getFavoriteStatus` returns `far:1`, so rail knowledge stays inside the provider) — reappears when near; (b) `hide` flag (watch unstar or settings toggle). Both keep it saved and cost no payload bytes or API calls while hidden | `buildRows()` + `maxCheckM` arg to `getFavoriteStatus()`, `index.js` / `transit511.js` |
 | Delete a favorite | settings page 🗑 toggle + save; `window.confirm` dialog in the webview (degrades to no-dialog if Clay’s DOM changes — see `clayCustomFn`) | `showConfiguration` / `webviewclosed`, `index.js` |
 | Dim a row (favorite or nearby stop) | nothing currently arriving (subtitle gains “· no arrivals”); determined by absence from the agency-wide stop-info map (skipped when that map failed to load — unknown stays undimmed) — no per-stop API calls | `buildRows()` + `buildMoreRows()`, `index.js`; `getStopInfo()`, `transit511.js` |
 | New favorite position | added to the front of the saved list | `fav` handler, `index.js` |
 | A favorite reached by scrolling **keeps its star** | Every row the phone sends carries the `f` flag, wherever it sits: the page-0 nearby block (`buildRows`) and “Load more” pages (`buildMoreRows`) both star a stop that is a favorite but didn’t make the favorites block — past the hide line, or capped out of it once you have more than `FAV_ROWS_MAX`=10 favorites. Without it, exactly when there are too many favorites to hold in your head, the surplus ones read as ordinary stops and look **unfavorited** (fixed 2026-08-06; the load-more half predates it). Hidden favorites stay unstarred on purpose — hiding says “don’t treat this as a favorite”, and starring the plain row is how you bring it back | `buildRows()`, `buildMoreRows()`, `index.js` |
 | “Load more” counts the nearby block, **not the unstarred rows** | `state.moreOff` seeds from everything after the LEADING favorites block, and `buildMoreRows` skips only the favorites actually in that block (nearest `FAV_ROWS_MAX`), not every nearby favorite. The two must agree on which rows page 0 handed over or the next page starts past a stop you never saw — both halves changed with the star above, which put starred rows inside the nearby block for the first time | `setRowsFromResponse()`, `main.js`; `buildMoreRows()`, `index.js` |
-| Starring past the storage cap **sheds hidden records first** | `MAX_FAVORITES`=20 is a storage cap over saved records, hidden ones included, and the list is newest-first, so tail-truncating it silently and permanently deleted your OLDEST starred stop on the 21st star. Over the cap it now drops hidden records (already unfavorited — kept only so re-starring restores the name) oldest-first, and only sheds a live favorite if that isn’t enough, with a log line when it does | `saveFavs()`, `index.js` |
+| Starring past the storage cap **sheds hidden records first** | `MAX_FAVORITES`=100 is a storage cap over saved records, hidden ones included, and the list is newest-first, so tail-truncating it silently and permanently deletes the OLDEST starred stop only after the 100-record roster is full. Over the cap it drops hidden records (already unfavorited — kept only so re-starring restores the name) oldest-first, and only sheds a live favorite if that isn’t enough, with a log line when it does | `saveFavs()`, `index.js` |
 | Star state is **set, not toggled** | The watch sends the state it wants (`w:1`/`w:0`); the phone applies it idempotently. As a blind flip it was only correct while the watch’s ★ flag was — and the rows cache (below) could serve rows built *before* a favorite existed, so re-starring an apparently-unstarred stop silently **hid** it. Legacy watch builds send no `w` and still get the old flip | `protocol.setFav()`, `main.js`/`protocol.js`; `fav` handler, `index.js` |
 | Rows cache is **invalidated** whenever favorites or settings change | The cached list embeds the favorites block and every row’s ★ flag, and it is served **as final** (no revalidation). Nothing dropped it on a favorite change until 2026-07-14: starring a stop, quitting, and relaunching inside the 3-minute window replayed the pre-favorite rows — the stop came back unstarred, and re-starring it hid it (row above). Dropped, not patched: a newly starred stop may not even be among the cached rows | `clearRowsCache()`, `index.js` |
 | Favorite records **self-heal** on each list build | `name` is recomposed through `stopLabel()` (records written before it existed read “Bayshore Caltrain St” twice over, with nothing telling the two platforms apart), and `code` is migrated when the stop it named has been retired — a BART favorite saved against a *platform* before stations were collapsed (`canon` from `getFavoriteStatus`); left alone it would resolve to nothing forever. Records that the migration lands on one stop are then merged | `buildRows()` + `dedupeFavs()`, `index.js` |
@@ -309,7 +309,7 @@ flight” and stays an ellipsis.
 | Setting | Default | Notes |
 |---|---|---|
 | `apiKey` | “” (dev: seeded from `localSecrets`) | Phone-only, never sent to watch |
-| `agencies` | SF, BA, AC, GG, SM, SB | Checkboxes (SB = SF Bay Ferry) + free-form `ExtraAgencies` codes |
+| `agencies` | SF, BA, CT, AC, GG, SM, SB | Toggles (CT = Caltrain, SB = SF Bay Ferry) + free-form `ExtraAgencies` codes for other operators. CT used to come through the free-text field, which could reopen blank and drop CT on save; then CT stops being included in the rail-scaled stops. The multiplier is global and remains saved, so that looked like CT had lost it. The dedicated toggle fixes the agency omission. |
 | `radiusM` | 500 | Nearby search radius (× `railRadiusX` for rail stops) |
 | `railRadiusX` | 1 (slider 1–30) | How much farther a train or ferry is worth going than a bus. Scales a rail stop’s **reach** (nearby search radius `radiusM` × this; favorites hide line `hideFavKm` × this) and **rank** (real distance ÷ this), for favorites and unstarred stops alike — see §8 and §9. Rail means BART/Caltrain/ferry plus anything at a Muni Metro subway station (§9), which is why the Clay label reads “Train distance multiplier” rather than naming two agencies. Displayed distances stay real. 1 = off |
 | `maxStops` | 8 | Soft cap, see §9 |
@@ -318,7 +318,7 @@ flight” and stays an ellipsis.
 
 Settings live on the phone only; the watch just gets a `SettingsChanged`
 ping and re-runs the nearby search. To add one: `config.js` field →
-`webviewclosed` reader → `DEFAULT_SETTINGS` (CLAUDE.md §8).
+`webviewclosed` reader → `DEFAULT_SETTINGS` (AGENTS.md §8).
 
 ## 12. Startup behavior (`main.js:401-407`)
 
@@ -336,7 +336,7 @@ ping and re-runs the nearby search. To add one: `config.js` field →
   (“Connecting…” until the single fresh reply lands).
 - The **phone initiates** the first fetch via a `SettingsChanged` ping
   from its `ready` handler — the watch never requests at boot (race, see
-  CLAUDE.md §6). Recovery if the ping is lost: Up at the top of the list.
+  AGENTS.md §6). Recovery if the ping is lost: Up at the top of the list.
 
 ## 13. Working with no phone, no GPS, and no network
 
@@ -397,7 +397,7 @@ frame is real minutes with no phone at all.
 
 The gestures (§6), after two failed designs. **Hold Down** reveals the
 route cursor; **Select** commits the route under it and pins it, staying in
-the app and handing Up/Down back to scrolling; **Back + Up together** leaves
+the app and handing Up/Down back to scrolling; **Up + Back together** leaves
 while keeping the pin; a plain **Back** off the list just leaves, keeping it.
 
 Pinning by holding Back is gone and **cannot be made to work**. It was
@@ -432,4 +432,4 @@ The watch side grew **+4,406 bytes of compiled bytecode** (`mc.xsa` 18,135
 `pinned.js` (1,459 B), the gestures and cursor in `main.js` (12,882 → 15,122,
 +2,240 B), and `protocol.js` (2,517 → 2,732, +215 B). On firmware ≥ v4.21.0 that arena is 72 KB (`src/c/mdbl.c`); on
 32 KB firmware this change is **not safe unmeasured**. Confirm headroom from
-the §F instrumentation line on hardware before trusting it (CLAUDE.md §12.13).
+the §F instrumentation line on hardware before trusting it (AGENTS.md §12.13).

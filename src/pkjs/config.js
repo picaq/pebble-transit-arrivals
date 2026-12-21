@@ -41,6 +41,7 @@ module.exports = [
       { type: "heading", defaultValue: "Agencies" },
       { type: "toggle", messageKey: "AgencySF", label: "SF Muni", defaultValue: true },
       { type: "toggle", messageKey: "AgencyBA", label: "BART", defaultValue: true },
+      { type: "toggle", messageKey: "AgencyCT", label: "Caltrain", defaultValue: true },
       { type: "toggle", messageKey: "AgencyAC", label: "AC Transit", defaultValue: true },
       { type: "toggle", messageKey: "AgencyGG", label: "Golden Gate Transit", defaultValue: true },
       { type: "toggle", messageKey: "AgencySM", label: "SamTrans", defaultValue: true },
@@ -51,10 +52,10 @@ module.exports = [
         label: "Extra agency codes",
         defaultValue: "",
         description:
-          "Comma-separated 511 operator codes to also search, e.g. CT for " +
-          "Caltrain, SC for VTA. Full list: " +
+          "Comma-separated 511 operator codes to also search, e.g. SC for " +
+          "VTA. Full list: " +
           "api.511.org/transit/operators?api_key=KEY&format=json",
-        attributes: { placeholder: "CT,SC" }
+        attributes: { placeholder: "SC" }
       }
     ]
   },

@@ -630,7 +630,7 @@ Since watch `console.log` is invisible:
 
 ## §G — Prevention checklist for new watch code
 
-Beyond CLAUDE.md §11:
+Beyond AGENTS.md §11:
 
 - `draw()` and everything reachable from it allocate **nothing**: no string
   concat/slice, no objects/arrays/closures, no `JSON.parse`, no storage
