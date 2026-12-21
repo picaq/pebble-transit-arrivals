@@ -204,6 +204,23 @@ function request(body) {
   });
 }
 
+// "Fire and forget" is a lie unless somebody handles the rejection. Both pin
+// requests are sent for the phone's benefit only — the watch's own record is
+// the authoritative copy — so no caller wants the answer, and every caller
+// therefore dropped the promise on the floor. That is fine while the phone
+// answers, and fatal when it does not: a pin sent with the link down rejects
+// ("timed out" after REQUEST_TIMEOUT_MS, or "busy" immediately at
+// MAX_PENDING), and an unhandled rejection is an uncaught error in XS.
+//
+// Handled at the source rather than at each call site: the contract these two
+// functions advertise IS fire-and-forget, so the transport owes the caller a
+// call that cannot throw at them later. They return nothing, which makes that
+// contract impossible to misread. Anything whose answer matters keeps
+// returning its promise and keeps catching (nearbyStops, arrivals, setFav).
+function swallow(p) {
+  p.catch(() => {});
+}
+
 export const protocol = {
   /** Optional hook: set to a function to be told when phone settings changed. */
   onSettingsChanged: null,
@@ -265,20 +282,22 @@ export const protocol = {
 
   /**
    * Tell the phone which stop is pinned. `line` narrows it to one route;
-   * falsy means every route at the stop. Resolves to { pinned: 1|0 }.
+   * falsy means every route at the stop.
    *
    * Fire and forget: the watch keeps its own record (pinned.js), which is the
    * copy that survives the phone being unreachable, so nothing waits on this.
+   * Returns NOTHING, and the rejection is swallowed here rather than left to
+   * the caller — see the note above `swallow`.
    */
   setPin(agency, code, name, line) {
     const body = { cmd: "pin", a: agency, c: code, n: name };
     if (line) body.l = line;
-    return request(body);
+    swallow(request(body));
   },
 
-  /** Tell the phone to forget the pinned stop. Resolves to { pinned: 0 }. */
+  /** Tell the phone to forget the pinned stop. Fire and forget, as setPin. */
   clearPin() {
-    return request({ cmd: "pin", clear: 1 });
+    swallow(request({ cmd: "pin", clear: 1 }));
   }
 };
 

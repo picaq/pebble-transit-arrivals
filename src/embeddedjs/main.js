@@ -14,7 +14,7 @@
  *
  * Rendering uses Poco (immediate-mode drawing) rather than Piu because a
  * scrolling list with full redraws is simpler and uses less RAM this way.
- * See CLAUDE.md for the reasoning and for how to swap in Piu if desired.
+ * See AGENTS.md for the reasoning and for how to swap in Piu if desired.
  *
  * All networking happens on the phone — see src/pkjs/. This file only talks
  * to protocol.js.
@@ -43,7 +43,7 @@ const fontSub = new render.Font("Gothic-Regular", 14);
 // same baseline and the rest of the subtitle just starts after it. Gothic has
 // a bold at every one of its sizes (14/18/24/28), so this pair is valid —
 // an invalid family/size pair builds fine and blanks the screen at runtime
-// (CLAUDE.md §12 item 11). Costs one more Font object of watch heap.
+// (AGENTS.md §12 item 11). Costs one more Font object of watch heap.
 const fontAgency = new render.Font("Gothic-Bold", 14);
 const fontBig = new render.Font("Leco-Bold", 26);
 const fontLine = new render.Font("Gothic-Bold", 24); // bus/route number, arrivals screen
@@ -275,13 +275,15 @@ const HINT_NOT_FAV = "Select to ★ favorite";
 // tick (see buildOfflineText), so the whole string is precomputed off the draw
 // path. DIR_SEP is the same " · " the list uses.
 const OFFLINE_PREFIX = "Offline" + DIR_SEP + "updated ";
-// A red mark in front of that footer. Gray 14 px text reads as one more hint
+// A red mark in front of the footer — whichever line the footer is showing
+// while offline, not only the one above (see draw()). Gray 14 px text reads
+// as one more hint
 // among the several this line cycles through, and on hardware the offline
 // state was easy to miss entirely — the times look exactly as authoritative
 // as live ones. Color is the only channel here that says "these may be
 // wrong" at a glance, so the mark carries it and the wording stays.
 // An ASCII "X" rather than ✕/❌: this is the system bitmap font, and a glyph
-// it lacks draws as tofu or nothing (CLAUDE.md §12 item 11 in spirit — an
+// it lacks draws as tofu or nothing (AGENTS.md §12 item 11 in spirit — an
 // invalid pair is checkable at build time, a missing glyph is not). Bold at
 // the same size, reusing fontAgency so no third Font object is allocated.
 const OFFLINE_MARK = "X";
@@ -313,7 +315,7 @@ const LONGPRESS_MS = 500;
 const HINT_SELECTED = "Select to pin this route";
 // Shown once Select has committed the route: choosing is over, so the hint
 // turns to how to leave while keeping it.
-const HINT_PINNED = "Pinned · Back+Up to exit";
+const HINT_PINNED = "Pinned · Up+Back to exit";
 // Header title on the LIST when the distances came from a remembered location
 // fix rather than a live one (rows response `fix`); the age is appended per
 // response. It replaces the app name in the bar rather than taking a footer,
@@ -643,8 +645,20 @@ function draw() {
         // Star: amber on any ordinary row, white when selected. It does NOT
         // gray out with a dimmed row — being a favorite has nothing to do with
         // whether a bus is coming, and the star is what you scan the list for.
+        //
+        // RED instead of amber while this list came out of watch storage
+        // (state.listText, the same condition the "Saved list" header reads).
+        // The list has no footer band to put the offline mark in — five 40 px
+        // rows fill the screen — so the signal has to ride something already
+        // drawn, and the star is both already colored and the thing the eye
+        // goes to. Same red as the arrivals mark, so "red means these numbers
+        // may have gone by" reads the same on both screens. Still white when
+        // selected: a dark red on the accent bar would be unreadable, which is
+        // why the amber gives way there too.
         if (row.fav) {
-          render.drawText(STAR, fontRow, selected ? WHITE : STAR_COLOR, 6, y + 2);
+          render.drawText(STAR, fontRow,
+                          selected ? WHITE : (state.listText ? OFFLINE_MARK_RED : STAR_COLOR),
+                          6, y + 2);
         }
         render.drawText(row.title, fontRow, fg, row.titleX, y + 2);
         // Direction token rides behind the name in gray — it identifies the
@@ -736,25 +750,37 @@ function draw() {
       }
     }
     // Footer: while showing last-known arrivals offline, say so and how stale
-    // (state.offlineText, precomputed in tickArrivals); otherwise the favorite
-    // hint. Both cached — draw() never allocates or reads storage.
+    // (state.offlineText, precomputed in tickArrivals); otherwise a hint about
+    // the press you just made or can make. All cached — draw() never allocates
+    // or reads storage.
+    //
+    // The red mark leads WHICHEVER of them is showing, not just the offline
+    // age: while the phone is unreachable every one of these lines sits above
+    // times that may already have gone by, and "Pinned" reads exactly as
+    // confident offline as it does online. The mark is the standing caveat,
+    // so it belongs to the whole band; the text after it shifts right by the
+    // mark's width. Two locals, no allocation.
+    const fy = render.height - 18;
+    const fx = state.offline ? OFFLINE_TEXT_X : 6;
+    if (state.offline) {
+      render.drawText(OFFLINE_MARK, fontAgency, OFFLINE_MARK_RED, 6, fy);
+    }
     if (state.pinMsg) {
       // Confirmation of the press you just made: the highest-priority thing
       // the footer can say, and cleared by the next press.
-      render.drawText(state.pinMsg, fontSub, GRAY, 6, render.height - 18);
+      render.drawText(state.pinMsg, fontSub, GRAY, fx, fy);
     } else if (state.selLine) {
       // A cursor is a choice you just made, so the footer says what it buys —
       // it outranks both the offline age and the favorite hint for as long as
       // it is showing. Once committed it says how to leave instead of how to
       // choose, since choosing is done.
       render.drawText(state.selLocked ? HINT_PINNED : HINT_SELECTED,
-                      fontSub, GRAY, 6, render.height - 18);
+                      fontSub, GRAY, fx, fy);
     } else if (state.offline) {
-      render.drawText(OFFLINE_MARK, fontAgency, OFFLINE_MARK_RED, 6, render.height - 18);
-      render.drawText(state.offlineText, fontSub, GRAY, OFFLINE_TEXT_X, render.height - 18);
+      render.drawText(state.offlineText, fontSub, GRAY, fx, fy);
     } else if (state.stop) {
       render.drawText(state.stopIsFav ? HINT_IS_FAV : HINT_NOT_FAV,
-                      fontSub, GRAY, 6, render.height - 18);
+                      fontSub, GRAY, fx, fy);
     }
   }
 
@@ -1255,7 +1281,7 @@ function toggleFav() {
 }
 
 // Pin the route under the cursor. Select does this, and it does NOT leave the
-// app: pinning and leaving are now separate acts (Back+Up leaves), because
+// app: pinning and leaving are now separate acts (Up+Back leaves), because
 // every attempt to fold them into one Back gesture lost to the firmware.
 //
 // Two things are written, neither depending on the other:
@@ -1266,7 +1292,7 @@ function pinRoute() {
   state.pinned = true;
   // Commit the choice: the route stays highlighted and the rest stay dimmed,
   // but Up and Down go back to scrolling. Select NEVER exits the app — pinning
-  // and leaving are separate acts (Back+Up leaves).
+  // and leaving are separate acts (Up+Back leaves).
   state.selLocked = true;
   state.pinMsg = "Pinned";
   // Tell the phone too, so its own record matches; nothing depends on the
@@ -1400,7 +1426,7 @@ function closeArrivals() {
 
 // NOTE: registering "back" replaces its single-tap auto-exit behavior with
 // whatever we do below. We restore single-tap exit ourselves on the list
-// (root) screen via watch.exit() — see the Alloy globals (CLAUDE.md section 2).
+// (root) screen via watch.exit() — see the Alloy globals (AGENTS.md section 2).
 new Button({
   types: ["select", "up", "down", "back"],
   onPush(down, type) {
@@ -1419,7 +1445,7 @@ new Button({
         state.downTimer = null;
       }
       // Swallow the releases belonging to an exit chord, so letting go of Back
-      // after Back+Up does not also "go back".
+      // after Up+Back does not also "go back".
       if (state.chordFired) {
         if (!state.backHeld && !state.upHeld) state.chordFired = false;
         return;
@@ -1432,7 +1458,7 @@ new Button({
     }
 
     // ---- the exit chord, checked before anything else --------------------
-    // Back + Up together leaves the app and KEEPS the pin. It exists because
+    // Up + Back together leaves the app and KEEPS the pin. It exists because
     // Back alone cannot: a held Back is always taken by the firmware's own
     // exit before we ever see it, so "leave but remember this" needed a
     // gesture that is not a hold at all.
@@ -1560,11 +1586,11 @@ protocol.onSettingsChanged = () => {
 // reconnect otherwise left the running app showing stale data until it was
 // closed and reopened: nothing re-fetched (the list has no periodic refresh,
 // and pkjs doesn't reliably re-ping on reconnect). `watch` fires "connected" on
-// link changes (CLAUDE.md §2). Recover the current screen — but ONLY once a
+// link changes (AGENTS.md §2). Recover the current screen — but ONLY once a
 // session is under way (list loaded, or on the arrivals screen). At boot the
 // list is empty and the FIRST fetch must come from pkjs's settings-ping, not
 // from here: a watch-initiated fetch can beat pkjs's startup and vanish
-// (CLAUDE.md §6), and its in-flight guard would then swallow the ping's fetch.
+// (AGENTS.md §6), and its in-flight guard would then swallow the ping's fetch.
 // On a disconnect event this fails gracefully into the offline countdown.
 //
 // EXCEPT a paginated LIST: reloading returns page-0 only, so an involuntary

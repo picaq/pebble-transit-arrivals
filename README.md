@@ -24,15 +24,15 @@ agency codes” field. Only `SF`, `BA`, `CT`, `AC`, `GG`, `SM`, `SB`, and `CC`
 get a brand color on the list screen (`AGENCY_COLORS`, `design.md` §5) —
 every other extra code still works, just drawn in gray.
 
-This repo doubles as a **boilerplate for future Pebble apps built with
-Claude**: `CLAUDE.md` contains the machine-facing development guide
+This repo doubles as a **boilerplate for future Pebble apps**. `AGENTS.md`
+contains the machine-facing development guide
 (environment rules, project conventions, doc links); this README covers the
 tasks only a human can do. The app is written in **JavaScript** using
 Pebble’s modern **Alloy** framework (no C required).
 
 ```
 ├── README.md                 ← you are here (human setup tasks)
-├── CLAUDE.md                 ← hand this to Claude when developing
+├── AGENTS.md                 ← primary agent development guide
 ├── package.json              ← app manifest (name, UUID, message keys)
 ├── docs/511-API-NOTES.md     ← transit API reference & quirks
 ├── docs/ARCHITECTURE-AND-MEMORY.md ← why the watch is a thin client (READ ME)
@@ -214,7 +214,7 @@ foreground on the phone, or `pebble install` fails with
 | Down | Move selection (load more stops if already at the bottom) | Scroll down (load more arrivals at the bottom); with a cursor showing, move it to the next route. **Hold to show the cursor** |
 | Select | Open stop’s arrivals | ★ favorite the stop (hold to unfavorite). **With a cursor showing: pin that route** |
 | Back | Exit the app (the pinned stop is kept) | Put the cursor away, or return to the stop list |
-| **Back + Up together** | Exit the app, **keeping** the pinned stop | Exit the app, **keeping** the pinned stop |
+| **Up + Back together** | Exit the app, **keeping** the pinned stop | Exit the app, **keeping** the pinned stop |
 
 Two things are worth calling out because they are not guessable:
 
@@ -384,15 +384,15 @@ setup/environment issues.
 
 ## Extending
 
-- **More agencies (Bay Area):** just type extra 511 operator codes (e.g.
-  `CT` Caltrain, `SC` VTA) into the “Extra agency codes” setting — no code
-  changes needed.
+- **More agencies (Bay Area):** Caltrain has its own toggle. Type other 511
+  operator codes (e.g. `SC` for VTA) into the “Extra agency codes” setting;
+  no code changes are needed.
 - **Other regions / providers:** implement a sibling of
   `src/pkjs/transit511.js` exporting `findNearbyStops()` and `getArrivals()`
   with the same shapes, then switch providers in `src/pkjs/index.js`. The
   watch code is provider-agnostic.
 - **New features with Claude:** open this repo and point Claude at
-  `CLAUDE.md`. It encodes the environment rules (two JS runtimes, manifest
+  `AGENTS.md`. It encodes the environment rules (two JS runtimes, manifest
   modules, message-size limits, rate-limit budget) plus a pre-flight
   checklist, so generated changes stay buildable.
 
