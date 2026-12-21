@@ -260,6 +260,9 @@ const NOW_SLIVER_X = NOW_X + 41;
 // any 3-digit (>99) wait, the only two cases that use fontNarrow here.
 const NARROW_Y_SHIFT = 3;
 const ARRIVAL_TEXT_W = render.width - ARRIVAL_TEXT_X - 4;
+const SCHEDULE_GAP = render.getTextWidth("M", fontLine);
+const SCHEDULE_MIN_W = render.getTextWidth("888", fontNarrow);
+const SCHEDULE_LINE_W = ARRIVAL_TEXT_W - SCHEDULE_GAP - SCHEDULE_MIN_W;
 // Header title budget. The title is centered, so this is what decides when a
 // stop name ellipsizes: 6 px of margin per side (same as the row margin), plus
 // room for the "…" busy indicator, which drawHeader() draws immediately after
@@ -345,7 +348,7 @@ const state = {
   stop: null,                 // stop shown on the ARRIVALS screen
   stopTitle: undefined,       // ARRIVALS header text; undefined = needs fitting
   stopIsFav: false,           // cached — reading favorites re-parses JSON, keep out of draw()
-  arrivals: [],               // [{line, dest, min, whenMs, + display fields fitted in draw()}]
+  arrivals: [],               // [{line, dest, min, s?, whenMs, + display fields fitted in draw()}]
   arrivalsAt: 0,              // Date.now() when the shown arrivals were fetched —
                               // the anchor the offline countdown ticks against.
                               // Each arrival carries a.whenMs (absolute due time
@@ -714,8 +717,13 @@ function draw() {
           a.minX = ARRIVAL_MIN_EDGE - render.getTextWidth(a.minStr, a.minFont);
           if (a.minFont === fontNarrow) a.minX += 1;
           if (a.min % 10 === 1) a.minX += 2;
-          a.lineText = ellipsize(a.line, fontLine, ARRIVAL_TEXT_W);
+          a.lineText = ellipsize(a.line, fontLine,
+            a.s ? SCHEDULE_LINE_W : ARRIVAL_TEXT_W);
           a.destText = ellipsize(a.dest, fontSub, ARRIVAL_TEXT_W);
+          if (a.s) {
+            a.scheduleMinX = ARRIVAL_TEXT_X +
+              render.getTextWidth(a.lineText, fontLine) + SCHEDULE_GAP;
+          }
           a.minDirty = false;
         } else if (a.minDirty) {
           // Countdown ticked (tickArrivals): only the minute changed, so
@@ -733,8 +741,13 @@ function draw() {
         // already reading it — a selection bar would recolor it instead.
         // Three comparisons against constants; allocates nothing.
         const off = state.selLine !== "" && a.line !== state.selLine;
-        const minFg = off ? BLACK_DIM : BLACK;
-        if (a.min <= 0) {
+        const minFg = a.s
+          ? (off ? SUB_GRAY_DIM : GRAY)
+          : (off ? BLACK_DIM : BLACK);
+        if (a.s) {
+          render.drawText(a.minStr, fontNarrow, minFg,
+                          a.scheduleMinX, y + NARROW_Y_SHIFT);
+        } else if (a.min <= 0) {
           // Kerned split draw + stroke-completing sliver; see the NOW_*
           // constants. Allocation-free: fixed literals and constants.
           render.drawText("No", fontNarrow, minFg, NOW_NO_X, y + NARROW_Y_SHIFT);
@@ -861,7 +874,7 @@ function prepareArrivals(list) {
     a.minStr = a.min <= 0 ? "Now" : String(a.min);
     // The phone does not cap `min`, so infrequent/late-night service really
     // does send 100+; three Leco-Bold 26 digits run into the route text.
-    a.minFont = (a.min <= 0 || a.min > 99) ? fontNarrow : fontBig;
+    a.minFont = (a.s || a.min <= 0 || a.min > 99) ? fontNarrow : fontBig;
     const ci = colorIndexForLine(a.line);
     a.lineColor = (a.k && LINE_COLOR_CODES[a.k]) || LINE_COLORS[ci];
     // Its 50%-over-white twin, precomputed here so the cursor can background a
@@ -895,7 +908,7 @@ function tickArrivals() {
     if (m !== a.min) {
       a.min = m;
       a.minStr = m <= 0 ? "Now" : String(m);
-      a.minFont = (m <= 0 || m > 99) ? fontNarrow : fontBig;
+      a.minFont = (a.s || m <= 0 || m > 99) ? fontNarrow : fontBig;
       a.minDirty = true;          // draw() recomputes a.minX in-frame
     }
   }

@@ -109,10 +109,10 @@ before inventing a size.
 
 ## 5. Networking
 
-- All HTTP in this project happens **on the phone** in `src/pkjs/transit511.js`
-  using `XMLHttpRequest`. Rationale: keeps API keys off the watch, lets us
-  cache multi-megabyte stop lists in phone localStorage, and sends only
-  tiny curated payloads to the watch.
+- All HTTP in this project happens **on the phone** in `src/pkjs/` using
+  `XMLHttpRequest`. `transit.js` dispatches to `transit511.js` and
+  `transitCommute.js`; API keys stay off the watch, large stop lists remain
+  in phone localStorage, and only compact payloads cross AppMessage.
 - The watch *can* `fetch()`/`WebSocket` directly (proxied through the phone)
   if `@moddable/pebbleproxy` is installed and wired in pkjs — but responses
   land in watch RAM, so only do this for small payloads. Wait for
@@ -208,12 +208,12 @@ before inventing a size.
 - Endpoints, quirks (UTF-8 BOM! 60 req/hr rate limit! huge stop lists!) and
   response shapes are documented at the top of `src/pkjs/transit511.js` and
   in `docs/511-API-NOTES.md`. Update those files if you learn something new.
-- **Provider boundary**: `index.js` only calls `findNearbyStops()`,
-  `getArrivals()`, `getFavoriteStatus()` and `getStopInfo()`. To support
-  another region/agency outside 511, create `src/pkjs/transitXYZ.js`
-  exporting the same four functions and select the provider from settings.
-  Do not leak provider-specific shapes past this boundary — the watch
-  protocol format is provider-neutral.
+- **Provider boundary**: `index.js` only calls `transit.js`, which exposes
+  `findNearbyStops()`, `getArrivals()`, `getFavoriteStatus()` and
+  `getStopInfo()`. It dispatches 511 operators to `transit511.js` and HCC/FCC
+  to `transitCommute.js`. Add another provider with the same four functions
+  and route it in `transit.js`; keep provider-specific shapes inside the
+  phone. The watch protocol format is provider-neutral.
 - If an operator code is uncertain, fetch
   `https://api.511.org/transit/operators?api_key=KEY&format=json` rather
   than guessing.

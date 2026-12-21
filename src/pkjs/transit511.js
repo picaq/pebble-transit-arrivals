@@ -26,16 +26,15 @@
  *     [code, name, lat, lon] tuples before caching and are NEVER sent to
  *     the watch — only the top-N nearest stops go over AppMessage.
  *
- * This module is provider-agnostic at its boundary: index.js only calls
- * findNearbyStops(), getArrivals(), getFavoriteStatus() and getStopInfo().
- * To support a non-511 region, write a sibling module with the same four
- * functions and switch on a setting.
+ * transit.js selects this module for 511 agencies. Non-511 providers implement
+ * the same four-function interface in sibling modules.
  */
 
 /* eslint-env browser */
 /* global localStorage, XMLHttpRequest */
 
 var BASE = "https://api.511.org/transit";
+var schedule = require("./transitSchedule");
 // The key is versioned because the SHAPE of a stop code has changed twice:
 // v1 held BART platform ids, v2 briefly held bare station ids, and v3 holds
 // station-direction codes ("901809-N", see SPLIT_BY_DIRECTION). Serving an old
@@ -46,10 +45,10 @@ var STOP_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 /* ------------------------------------------------------------------ http */
 
-function getJSON(url, cb) {
+function getJSON(url, cb, timeoutMs) {
   var xhr = new XMLHttpRequest();
   xhr.open("GET", url, true);
-  xhr.timeout = 20000;
+  xhr.timeout = timeoutMs || 20000;
   xhr.onload = function () {
     if (xhr.status < 200 || xhr.status >= 300) {
       var msg = "HTTP " + xhr.status;
@@ -501,8 +500,8 @@ function bartLineLetter(line) {
  * ("14R", "38R"), so a 4-char cut is harmless. BART publishes a colour and
  * takes its initial (above). Caltrain publishes neither: its LineRef is a
  * SERVICE PATTERN — "Local Weekday" — and cutting that to 4 chars produced the
- * meaningless "Loca" in every Caltrain subtitle. Local vs Limited vs Bullet is
- * the thing a Caltrain rider actually chooses between, so keep exactly that.
+ * meaningless "Loca" in every Caltrain subtitle. Keep service names intact
+ * enough to tell Local, Limited, Express, Bullet, and South County apart.
  */
 function lineToken(agency, line) {
   var s = String(line || "");
@@ -511,6 +510,8 @@ function lineToken(agency, line) {
     if (/bullet/i.test(s)) return "Bullet";
     if (/limited/i.test(s)) return "Ltd";
     if (/local/i.test(s)) return "Local";
+    if (/express/i.test(s)) return "Express";
+    if (/south county/i.test(s)) return "S County";
     return s.slice(0, 6);
   }
   return s.slice(0, 4);
@@ -648,6 +649,25 @@ function downloadStopInfo(agency, apiKey, cb) {
 }
 
 function getStopInfo(agency, apiKey, cb) {
+  function withScheduleStops(map) {
+    if (agency !== "CT") return map;
+    var merged = {};
+    map = map || {};
+    for (var code in map) merged[code] = map[code];
+    var now = Date.now();
+    for (var stopCode in schedule.data.ct) {
+      if (!merged[stopCode] && schedule.getArrivals("CT", stopCode, now, 1).length) {
+        merged[stopCode] = { dirs: [], lines: [] };
+      }
+    }
+    return merged;
+  }
+  function done(err, map) {
+    if (agency === "CT" && err) return cb(null, withScheduleStops({}));
+    if (err) return cb(err);
+    cb(null, withScheduleStops(map));
+  }
+
   var now = Date.now();
   var entry = stopInfoCache[agency];
   // Fall back to the persisted copy on a cold pkjs (the whole point): a launch
@@ -663,9 +683,9 @@ function getStopInfo(agency, apiKey, cb) {
     if (now - entry.ts >= STOP_INFO_TTL_MS && !stopInfoRefreshing[agency]) {
       downloadStopInfo(agency, apiKey); // fire-and-forget
     }
-    return cb(null, entry.map);
+    return done(null, entry.map);
   }
-  downloadStopInfo(agency, apiKey, cb); // absent: block on the first download
+  downloadStopInfo(agency, apiKey, done); // absent: block on the first download
 }
 
 /**
@@ -806,7 +826,7 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
 
 /**
  * Live arrivals for one stop via SIRI StopMonitoring.
- * cb(err, arrivals) where arrivals = [{ line, dest, min }] soonest first.
+ * cb(err, arrivals) where arrivals = [{ line, dest, min, s? }] soonest first.
  *
  * Cached for ARRIVALS_TTL_MS: the watch's manual refresh (Up/Down) and 60 s
  * auto-refresh can fire far faster than the 60 req/hour budget tolerates.
@@ -814,7 +834,7 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
  * serve time, so a cached answer still ticks down correctly.
  */
 var ARRIVALS_TTL_MS = 45 * 1000;
-var fullArrivalsCache = {}; // "AGENCY:code" -> { ts, lim, list: [{line, dest, when}] }
+var fullArrivalsCache = {}; // "AGENCY:code" -> { ts, lim, list: [{line, dest, when, s?}] }
 
 // …and persisted, because pkjs is torn down when the watchapp closes, so the
 // in-memory copy above is empty on every launch. That made an offline launch
@@ -890,6 +910,7 @@ function serveArrivals(list) {
       min: Math.max(0, Math.round(ms / 60000))
     };
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
+    if (list[i].s) a.s = 1;
     out.push(a);
   }
   out.sort(function (a, b) { return a.min - b.min; });
@@ -942,18 +963,30 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
   // Reuse the cache only if it holds at least as many as now requested (a
   // "load more" asks for more than the last fetch stored).
   if (cached && Date.now() - cached.ts < ARRIVALS_TTL_MS && cached.lim >= limit) {
-    return cb(null, serveArrivals(cached.list), cached.ts);
+    var cachedServed = serveArrivals(cached.list);
+    if (cachedServed.length || agency !== "CT") {
+      return cb(null, cachedServed, cached.ts);
+    }
+    var cachedSchedule = schedule.getArrivals("CT", stopCode, Date.now(), limit);
+    return cb(null, serveArrivals(cachedSchedule), Date.now());
   }
 
   // Whatever we end up with, `cached` is the floor: if the network is gone
   // or 511 is unhappy, stale predictions beat no predictions.
   function fallback(err) {
-    if (!cached) return cb(err);
-    var served = serveArrivals(cached.list);
-    if (!served.length) return cb(err); // everything in it has already left
-    console.log("511: " + err.message + " — serving arrivals from " +
-      Math.round((Date.now() - cached.ts) / 1000) + "s ago");
-    cb(null, served, cached.ts);
+    if (cached) {
+      var served = serveArrivals(cached.list);
+      if (served.length) {
+        console.log("511: " + err.message + " — serving arrivals from " +
+          Math.round((Date.now() - cached.ts) / 1000) + "s ago");
+        return cb(null, served, cached.ts);
+      }
+    }
+    var scheduled = agency === "CT"
+      ? schedule.getArrivals("CT", stopCode, Date.now(), limit)
+      : [];
+    if (scheduled.length) return cb(null, serveArrivals(scheduled), Date.now());
+    cb(err);
   }
 
   // A split agency's stop code is (station, direction) — "901809-N". Ask 511
@@ -988,8 +1021,8 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       // Wrong way at a station we asked one direction of.
       if (wantDir && String(mvj.DirectionRef || "") !== wantDir) continue;
       var call = mvj.MonitoredCall || {};
-      var when = call.ExpectedArrivalTime || call.ExpectedDepartureTime ||
-        call.AimedArrivalTime || call.AimedDepartureTime;
+      var expected = call.ExpectedArrivalTime || call.ExpectedDepartureTime;
+      var when = expected || call.AimedArrivalTime || call.AimedDepartureTime;
       if (!when) continue;
       var ms = Date.parse(when) - now;
       if (ms < -60000) continue; // already gone
@@ -1013,6 +1046,9 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
           : mvj.DestinationName),
         when: now + ms
       };
+      var inaccurate = call.PredictionInaccurate === true ||
+        String(call.PredictionInaccurate).toLowerCase() === "true";
+      if (agency === "CT" && (!expected || inaccurate)) entry.s = 1;
       if (agency === "BA") {
         // Color-named BART lines keep their full name on the arrivals screen
         // but carry a matching color code the watch maps to its palette
@@ -1029,12 +1065,16 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
     var entry = { ts: now, lim: limit, list: list };
     fullArrivalsCache[cacheKey] = entry;
     if (list.length || !cached) saveArrivalsDisk(cacheKey, entry);
+    if (!list.length && agency === "CT") {
+      var scheduled = schedule.getArrivals("CT", stopCode, now, limit);
+      if (scheduled.length) return cb(null, serveArrivals(scheduled), now);
+    }
     cb(null, serveArrivals(list), now);
-  });
+  }, agency === "CT" ? 8000 : undefined);
 }
 
 // The persisted arrivals for one stop, absolute times intact: [{line, dest,
-// when, k?}] newest-known, or null. For a caller that needs the raw timestamps
+// when, k?, s?}] newest-known, or null. For a caller that needs the raw timestamps
 // rather than serveArrivals' minutes. Reads only what is already stored —
 // never a network call.
 function cachedArrivals(agency, stopCode) {

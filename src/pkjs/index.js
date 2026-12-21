@@ -7,13 +7,13 @@
  *   2. Take the location fix (navigator.geolocation — the watch does NOT
  *      use its Location sensor; that kept the @moddable/pebbleproxy and
  *      extra watch code out of the tiny watch heap, playbook §B).
- *   3. Answer watch requests ("nearby", "arrivals") using transit511.js,
+ *   3. Answer watch requests ("nearby", "arrivals") using transit.js,
  *      doing ALL merging/sorting/formatting here so the watch just renders.
  */
 
 var Clay = require("@rebble/clay");
 var clayConfig = require("./config");
-var transit = require("./transit511");
+var transit = require("./transit");
 var localSecrets = require("./localSecrets");
 
 // Runs INSIDE the Clay settings webview (serialized by Clay). Its only job:
@@ -60,11 +60,13 @@ var SETTINGS_KEY = "settings.v1";
 // and .env.example) — seeds the settings page before you've saved anything
 // via Clay. It is never committed; on a fresh clone it's "".
 // Agencies with a dedicated toggle on the settings page.
-var TOGGLED_AGENCIES = ["SF", "BA", "CT", "AC", "GG", "SM", "SB"];
+var TOGGLED_AGENCIES = ["SF", "BA", "CT", "HCC", "FCC", "AC", "GG", "SM", "SB"];
+var AGENCY_DEFAULTS_VERSION = 2;
 
 var DEFAULT_SETTINGS = {
   apiKey: localSecrets.apiKey || "",
   agencies: TOGGLED_AGENCIES.slice(),
+  agencyDefaultsVersion: AGENCY_DEFAULTS_VERSION,
   radiusM: 500,
   railRadiusX: 1, // rail reach ×this and rank ÷this (1 = off); see transit511 stopScale
   maxStops: 8,
@@ -165,10 +167,20 @@ function loadSettings() {
     var raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       var stored = JSON.parse(raw);
+      var addShuttles = stored.agencyDefaultsVersion !== AGENCY_DEFAULTS_VERSION;
       // Spread-merge equivalent (PKJS is ES5-ish): defaults fill gaps.
       var merged = {};
       for (var k in DEFAULT_SETTINGS) merged[k] = DEFAULT_SETTINGS[k];
       for (var j in stored) merged[j] = stored[j];
+      if (addShuttles) {
+        merged.agencies = Array.isArray(merged.agencies) ? merged.agencies.slice() : [];
+        ["HCC", "FCC"].forEach(function (agency) {
+          if (merged.agencies.indexOf(agency) < 0) merged.agencies.push(agency);
+        });
+        merged.agencyDefaultsVersion = AGENCY_DEFAULTS_VERSION;
+        saveSettings(merged);
+        clearRowsCache();
+      }
       return merged;
     }
   } catch (e) {
@@ -412,6 +424,8 @@ Pebble.addEventListener("showConfiguration", function () {
   clay.setSettings("AgencySF", s.agencies.indexOf("SF") >= 0);
   clay.setSettings("AgencyBA", s.agencies.indexOf("BA") >= 0);
   clay.setSettings("AgencyCT", s.agencies.indexOf("CT") >= 0);
+  clay.setSettings("AgencyHCC", s.agencies.indexOf("HCC") >= 0);
+  clay.setSettings("AgencyFCC", s.agencies.indexOf("FCC") >= 0);
   clay.setSettings("AgencyAC", s.agencies.indexOf("AC") >= 0);
   clay.setSettings("AgencyGG", s.agencies.indexOf("GG") >= 0);
   clay.setSettings("AgencySM", s.agencies.indexOf("SM") >= 0);
@@ -483,6 +497,8 @@ Pebble.addEventListener("webviewclosed", function (e) {
   if (val("AgencySF", true)) agencies.push("SF");
   if (val("AgencyBA", true)) agencies.push("BA");
   if (val("AgencyCT", true)) agencies.push("CT");
+  if (val("AgencyHCC", true)) agencies.push("HCC");
+  if (val("AgencyFCC", true)) agencies.push("FCC");
   if (val("AgencyAC", true)) agencies.push("AC");
   if (val("AgencyGG", true)) agencies.push("GG");
   if (val("AgencySM", true)) agencies.push("SM");
@@ -497,6 +513,7 @@ Pebble.addEventListener("webviewclosed", function (e) {
   var settings = {
     apiKey: String(val("ApiKey", "")).trim(),
     agencies: agencies,
+    agencyDefaultsVersion: AGENCY_DEFAULTS_VERSION,
     radiusM: Number(val("RadiusM", 500)) || 500,
     railRadiusX: Number(val("RailRadiusX", 1)) || 1,
     maxStops: Number(val("MaxStops", 8)) || 8,
@@ -1081,8 +1098,10 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
 
 function handleRequest(req) {
   var settings = loadSettings();
-
-  if (!settings.apiKey) {
+  var needs511 = settings.agencies.some(function (agency) {
+    return agency !== "HCC" && agency !== "FCC";
+  });
+  if (needs511 && !settings.apiKey) {
     return respond(req.id, {
       type: "error",
       message: "Set API key in app settings"

@@ -51,7 +51,7 @@
  *                           // fix=N means these distances were measured from
  *                           // a REMEMBERED location fix N minutes old (GPS
  *                           // was off or refused); absent for a live fix.
- *   { id, type: "arrivals", arrivals: [{ line, dest, min, k? }], asof }
+ *   { id, type: "arrivals", arrivals: [{ line, dest, min, k?, s? }], asof }
  *                           // asof = epoch ms these predictions were FETCHED,
  *                           // which is not when they arrive: a phone-side
  *                           // cache hit, or a fallback served after a network
@@ -63,7 +63,8 @@
  *                           // a canonical color (BART's color-named lines
  *                           // keep their full name and send k="g".."b");
  *                           // the watch maps it to its palette
- *                           // (LINE_COLOR_CODES, main.js)
+ *                           // (LINE_COLOR_CODES, main.js). s=1 marks a
+ *                           // schedule-based minute for gray rendering.
  *   { id, type: "fav",      fav: 1|0 } // state after the toggle
  *   { id, type: "pin",      pinned: 1|0 } // 0 = nothing left to count down
  *   { id, type: "error",    message }
