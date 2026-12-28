@@ -212,7 +212,28 @@ function saveSettings(settings) {
 // cached — "load more" pages (buildMoreRows) are not, so a launch never
 // flashes a long list.
 var ROWS_CACHE_KEY = "rows.v1";
-var ROWS_CACHE_VERSION = 3;
+var ROWS_CACHE_VERSION = 5;
+var PAGE_SEEN_KEY = "pageSeen.v1";
+
+function listStopKey(agency, code) {
+  if ((agency === "HCC" || agency === "FCC") && String(code) === "4208876") {
+    return "GCC:4208876";
+  }
+  if (agency === "FCC" && String(code) === "4242119") code = "4208881";
+  return agency + ":" + code;
+}
+
+function loadPageSeen() {
+  try { return JSON.parse(localStorage.getItem(PAGE_SEEN_KEY) || "{}"); }
+  catch (e) { return {}; }
+}
+
+function recordPageRows(rows, more) {
+  var seen = more ? loadPageSeen() : {};
+  rows.forEach(function (r) { seen[listStopKey(r.a, r.c)] = 1; });
+  try { localStorage.setItem(PAGE_SEEN_KEY, JSON.stringify(seen)); }
+  catch (e) {}
+}
 // Serve-as-final window. Past it, eat the geolocation + network wait
 // rather than show possibly-moved distances with no revalidation behind
 // them (there is none anymore).
@@ -577,13 +598,17 @@ function respond(id, body, budget) {
     }
   }
   console.log("resp id=" + id + " type=" + body.type + " " + payload.length + "B");
+  function sent() {
+    if (body.type === "rows") recordPageRows(body.rows || [], budget === MORE_BUDGET);
+  }
   Pebble.sendAppMessage(
     { Response: payload },
-    function () {},
+    sent,
     function () {
       // One retry — AppMessage can transiently fail while the proxy is busy.
+      // Record page identities only after the watch acknowledges the response.
       setTimeout(function () {
-        Pebble.sendAppMessage({ Response: payload });
+        Pebble.sendAppMessage({ Response: payload }, sent);
       }, 500);
     }
   );
@@ -841,19 +866,19 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
       //          twice over, with nothing to tell the two platforms apart.
       var favsRepaired = false;
       var emitted = {}; // agency:code already in the favorites block
-      var hillsdaleFavoriteShown = false;
 
       var favRows = [];
       favs.forEach(function (f) {
-        var shared = bothShuttles && String(f.code) === "4208876" &&
-          (f.agency === "HCC" || f.agency === "FCC");
-        if (shared && hillsdaleFavoriteShown) return;
+        var hillsdale = listStopKey(f.agency, f.code) === "GCC:4208876";
+        var shared = bothShuttles && hillsdale;
+        var rowAgency = f.agency;
+        if (hillsdale && settings.agencies.indexOf("HCC") >= 0) rowAgency = "HCC";
+        else if (hillsdale && settings.agencies.indexOf("FCC") >= 0) rowAgency = "FCC";
         var st = status[f.agency + ":" + f.code];
         var dist = st && st.dist >= 0 ? st.dist : undefined;
         // Beyond the hide line — per-stop: a rail favorite reaches
         // hideFavKm × railRadiusX (getFavoriteStatus computes the flag).
         if (st && st.far) return;
-        if (shared) hillsdaleFavoriteShown = true;
         if (st && st.canonCode && String(f.code) !== String(st.canonCode)) {
           f.code = String(st.canonCode);
           favsRepaired = true;
@@ -872,14 +897,17 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         // Two records can land on one stop the moment a migration merges them
         // (both Balboa Park platforms -> the station). Emit the row once; the
         // redundant record is dropped from storage by dedupeFavs below.
-        var favKey = f.agency + ":" + f.code;
+        var favKey = listStopKey(f.agency, f.code);
         if (emitted[favKey]) return;
         emitted[favKey] = 1;
         // hasArr is a boolean from the stop-info map (false = checked, nothing
         // arriving; undefined = not checked, e.g. beyond the hide line — leave
         // those undimmed). It used to be 0/1, hence the earlier `=== 0`.
-        var info = infoFor(f.agency, f.code);
+        var info = infoFor(rowAgency, f.code);
         var noArr = !!st && st.hasArr === false;
+        if (hillsdale && infoByAgency[rowAgency]) {
+          noArr = !info;
+        }
         if (shared) {
           info = infoFor("HCC", f.code) || infoFor("FCC", f.code);
           noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
@@ -891,9 +919,9 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
           favsRepaired = true;
         }
         var row = {
-          a: f.agency, c: f.code,
+          a: rowAgency, c: f.code,
           n: label,
-          s: (shared ? "GCC" : f.agency) +
+          s: (shared ? "GCC" : rowAgency) +
             (dist !== undefined ? " · " + formatDistM(dist) : "") +
             (noArr ? " · no arrivals" : dirLinesSuffix(info)),
           f: 1,
@@ -911,13 +939,8 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
       // first) — see FAV_ROWS_MAX: an uncapped favorites block has filled
       // the whole payload budget and crashed the watch.
       if (favRows.length > FAV_ROWS_MAX) favRows.length = FAV_ROWS_MAX;
-      hillsdaleFavoriteShown = false;
-      for (var hi = 0; hi < favRows.length; hi++) {
-        if (favRows[hi].d === "GCC" && String(favRows[hi].c) === "4208876") {
-          hillsdaleFavoriteShown = true;
-          break;
-        }
-      }
+      emitted = {};
+      favRows.forEach(function (row) { emitted[listStopKey(row.a, row.c)] = 1; });
 
       // Suppress from the nearby block exactly the favorites that made the
       // favorites block — `emitted`, keyed by the codes as they now stand
@@ -930,7 +953,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
       // here made it vanish from the list ENTIRELY, starred and unstarred
       // alike, so a station starred from a deep "load more" page could never
       // be reached again from the watch. Those fall through as ordinary rows.
-      var rows = favRows.map(function (r) { delete r._d; return r; });
+      var rows = favRows.map(function (r) { delete r._d; r.b = 1; return r; });
       // A favorite that fell through to the nearby block — past the hide line,
       // or capped out of the favorites block by FAV_ROWS_MAX once the list
       // grows past 10 — is still a favorite and must still wear its ★, or it
@@ -941,11 +964,10 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
       // deliberate "don't treat this as a favorite", and starring it there is
       // how you bring it back.
       var favKeys = {};
-      favs.forEach(function (f) { favKeys[f.agency + ":" + f.code] = 1; });
+      favs.forEach(function (f) { favKeys[listStopKey(f.agency, f.code)] = 1; });
       stops.forEach(function (s) {
         var shared = s.displayAgency === "GCC";
-        if ((!shared && emitted[s.agency + ":" + s.code]) ||
-            (shared && hillsdaleFavoriteShown)) return;
+        if (emitted[listStopKey(s.agency, s.code)]) return;
         // Same serviceless signal as favorites: agency map loaded but the
         // stop is absent = checked, nothing arriving (map missing entirely =
         // unchecked, leave undimmed).
@@ -965,8 +987,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         };
         if (s.displayAgency === "GCC") row.d = displayAgency;
         if (noArr) row.m = 1;
-        if (favKeys[s.agency + ":" + s.code] ||
-            (shared && (favKeys["HCC:" + s.code] || favKeys["FCC:" + s.code]))) {
+        if (favKeys[listStopKey(s.agency, s.code)]) {
           row.f = 1;
         }
         rows.push(row);
@@ -1011,7 +1032,13 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         if (s.displayAgency === "GCC") agSet.FCC = 1;
       });
       (favStatus || []).forEach(function (f) {
-        if (f.dist >= 0 && !f.far) agSet[f.agency] = 1;
+        if (f.dist >= 0 && !f.far) {
+          agSet[f.agency] = 1;
+          if (listStopKey(f.agency, f.code) === "GCC:4208876") {
+            if (settings.agencies.indexOf("HCC") >= 0) agSet.HCC = 1;
+            if (settings.agencies.indexOf("FCC") >= 0) agSet.FCC = 1;
+          }
+        }
       });
       var infoByAgency = {};
       var list = Object.keys(agSet);
@@ -1039,107 +1066,106 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
 
 // Return the next non-favorite nearby page beyond req.off.
 function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
-  transit.findNearbyStops(lat, lon, settings, function (err, stops) {
-    if (err) return respond(req.id, { type: "error", message: err.message });
-    var favKeys = {};
-    loadFavs().filter(function (f) { return !f.hide; })
-      .forEach(function (f) { favKeys[f.agency + ":" + f.code] = 1; });
-    var hasFavorite = function (s) {
-      if (favKeys[s.agency + ":" + s.code]) return true;
-      return s.displayAgency === "GCC" &&
-        (!!favKeys["HCC:" + s.code] || !!favKeys["FCC:" + s.code]);
-    };
-
-    // A favorite is skipped here only if page 0 is actually showing it in the
-    // favorites block — i.e. it is inside the hide line. buildRows drops
-    // favorites past that line (getFavoriteStatus's far:1), and this search is
-    // deliberately wide (MORE_RADIUS_M doubles per page, out to 200 km), so
-    // skipping every favorite made a far one — a Caltrain station starred from
-    // a deep page, beyond the 19 km hideFavKm default — invisible in BOTH
-    // blocks, with no way back to it from the watch.
-    //
-    // `eff` is the rank distance (real distance ÷ the stop's rail scale),
-    // and getFavoriteStatus's far test divides by that same scale, so
-    // `eff > hideM` is exactly its far:1 — no rail knowledge leaks over the
-    // provider boundary here.
-    //
-    // Inside the hide line is necessary but not sufficient: buildRows keeps
-    // only the nearest FAV_ROWS_MAX in the favorites block and lets the rest
-    // fall through to its NEARBY block (starred). Skipping those here as well
-    // would drop stops page 0 already showed out of this list while `off`
-    // still counted them, so the next page would start past a stop the user
-    // never saw. Ranked off this search rather than getFavoriteStatus, so a
-    // favorite too far to turn up in it at all can in principle mis-rank the
-    // cut — it is also not in `stops`, so it can't affect the accounting.
-    var hideM = (Number(settings.hideFavKm) || 19) * 1000;
-    var inFavBlock = {};
-    stops.filter(function (s) {
-      return hasFavorite(s) && s.eff <= hideM;
-    }).sort(function (x, y) { return x.eff - y.eff; })
-      .slice(0, FAV_ROWS_MAX)
-      .forEach(function (s) { inFavBlock[s.agency + ":" + s.code] = 1; });
-    var shownAsFav = function (s) {
-      return !!inFavBlock[s.agency + ":" + s.code];
-    };
-
-    var agSet = {};
-    stops.forEach(function (s) {
-      if (!shownAsFav(s)) agSet[s.agency] = 1;
-      if (!shownAsFav(s) && s.displayAgency === "GCC") agSet.FCC = 1;
-    });
-    var infoByAgency = {};
-    var list = Object.keys(agSet);
-    var remaining = list.length;
-
-    var finish = function () {
-      var infoFor = function (a, c) {
-        return infoByAgency[a] && infoByAgency[a][c];
-      };
-      var rows = [];
-      stops.forEach(function (s) {
-        if (shownAsFav(s)) return; // already in page 0's favorites block
-        // Same serviceless dimming as buildRows: in-map = something coming.
-        var info = infoFor(s.agency, s.code);
-        var noArr = !!infoByAgency[s.agency] && !info;
-        if (s.displayAgency === "GCC") {
-          info = info || infoFor("FCC", s.code);
-          noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
-            !infoFor("HCC", s.code) && !infoFor("FCC", s.code);
+  var seen = loadPageSeen();
+  var favorites = loadFavs().filter(function (f) {
+    return !f.hide && !seen[listStopKey(f.agency, f.code)];
+  });
+  var nearby = function (favStatus) {
+    transit.findNearbyStops(lat, lon, settings, function (err, stops) {
+      if (err) return respond(req.id, { type: "error", message: err.message });
+      var favKeys = {};
+      loadFavs().filter(function (f) { return !f.hide; })
+        .forEach(function (f) { favKeys[listStopKey(f.agency, f.code)] = 1; });
+      var present = {};
+      stops.forEach(function (s) { present[listStopKey(s.agency, s.code)] = 1; });
+      (favStatus || []).forEach(function (f) {
+        if (f.dist < 0 || f.canonBase) return;
+        var code = f.canonCode || f.code;
+        var key = listStopKey(f.agency, code);
+        if (present[key] || seen[key]) return;
+        var stop = { agency: f.agency, code: code, name: f.name, dist: f.dist, eff: f.eff };
+        if (key === "GCC:4208876") {
+          var hcc = settings.agencies.indexOf("HCC") >= 0;
+          var fcc = settings.agencies.indexOf("FCC") >= 0;
+          if (hcc) stop.agency = "HCC";
+          else if (fcc) stop.agency = "FCC";
+          if (hcc && fcc) stop.displayAgency = "GCC";
         }
-        var displayAgency = s.displayAgency || s.agency;
-        var row = {
-          a: s.agency, c: s.code,
-          n: stopLabel(s.name, info),
-          s: displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-            (noArr ? " · no arrivals" : dirLinesSuffix(info))
-        };
-        if (s.displayAgency === "GCC") row.d = displayAgency;
-        if (noArr) row.m = 1;
-        // A starred stop that reaches you on a load-more page — one past the
-        // hide line, so it never made the favorites block — is still a
-        // favorite, and must still wear its star. It stays part of THIS list
-        // for pagination: `off` counts what the phone has handed over, and the
-        // watch advances its cursor by the rows it receives, so a star here
-        // costs the accounting nothing (main.js fetchMore).
-        if (hasFavorite(s)) row.f = 1;
-        rows.push(row);
+        present[key] = 1;
+        stops.push(stop);
       });
-      rows = rows.slice(Number(req.off) || 0); // drop the ones already on the watch
-      var body = { type: "rows", rows: rows };
-      if (req.moreNext) body.more = 1;
-      if (fixAgeMin) body.fix = fixAgeMin;
-      // Budgeted to MORE_BUDGET in respond() (sheds in place, so log after).
-      respond(req.id, body, MORE_BUDGET);
-      console.log("more rows: " + rows.length + " beyond off " + req.off);
-    };
+      var hasFavorite = function (s) {
+        return !!favKeys[listStopKey(s.agency, s.code)];
+      };
+      stops = stops.filter(function (s) {
+        return !seen[listStopKey(s.agency, s.code)];
+      });
+      stops.sort(function (a, b) {
+        return Number(hasFavorite(b)) - Number(hasFavorite(a)) || a.eff - b.eff;
+      });
+      stops = stops.slice(0, MORE_PAGE);
 
-    if (!remaining) return finish();
-    list.forEach(function (ag) {
-      transit.getStopInfo(ag, settings.apiKey, function (e, map) {
-        if (!e) infoByAgency[ag] = map;
-        if (--remaining === 0) finish();
+      var agSet = {};
+      stops.forEach(function (s) {
+        agSet[s.agency] = 1;
+        if (s.displayAgency === "GCC") agSet.FCC = 1;
+      });
+      var infoByAgency = {};
+      var list = Object.keys(agSet);
+      var remaining = list.length;
+
+      var finish = function () {
+        var infoFor = function (a, c) {
+          return infoByAgency[a] && infoByAgency[a][c];
+        };
+        var rows = [];
+        stops.forEach(function (s) {
+          // Same serviceless dimming as buildRows: in-map = something coming.
+          var info = infoFor(s.agency, s.code);
+          var noArr = !!infoByAgency[s.agency] && !info;
+          if (s.displayAgency === "GCC") {
+            info = info || infoFor("FCC", s.code);
+            noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
+              !infoFor("HCC", s.code) && !infoFor("FCC", s.code);
+          }
+          var displayAgency = s.displayAgency || s.agency;
+          var row = {
+            a: s.agency, c: s.code,
+            n: stopLabel(s.name, info),
+            s: displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
+              (noArr ? " · no arrivals" : dirLinesSuffix(info))
+          };
+          if (s.displayAgency === "GCC") row.d = displayAgency;
+          if (noArr) row.m = 1;
+          // A starred stop that reaches you on a load-more page — one past the
+          // hide line, so it never made the favorites block — is still a
+          // favorite, and must still wear its star. It stays part of THIS list
+          // for pagination: `off` counts what the phone has handed over, and the
+          // watch advances its cursor by the rows it receives, so a star here
+          // costs the accounting nothing (main.js fetchMore).
+          if (hasFavorite(s)) row.f = 1;
+          rows.push(row);
+        });
+        var body = { type: "rows", rows: rows };
+        if (req.moreNext) body.more = 1;
+        if (fixAgeMin) body.fix = fixAgeMin;
+        // Budgeted to MORE_BUDGET in respond() (sheds in place, so log after).
+        respond(req.id, body, MORE_BUDGET);
+        console.log("more rows: " + rows.length + " beyond off " + req.off);
+      };
+
+      if (!remaining) return finish();
+      list.forEach(function (ag) {
+        transit.getStopInfo(ag, settings.apiKey, function (e, map) {
+          if (!e) infoByAgency[ag] = map;
+          if (--remaining === 0) finish();
+        });
       });
     });
+  };
+  if (!favorites.length) return nearby([]);
+  transit.getFavoriteStatus(favorites, lat, lon, settings, 0, function (err, status) {
+    nearby(err ? [] : status);
   });
 }
 
@@ -1169,8 +1195,9 @@ function handleRequest(req) {
       wide.radiusM = Math.min(baseRadius * Math.pow(2, page), MORE_RADIUS_MAX_M);
       // Reach past the default candidate ceiling far enough for one more page.
       var off = Number(req.off) || 0;
-      wide.maxStops = off + MORE_PAGE + 2;
-      wide.hardCeiling = off + MORE_PAGE + 2;
+      var seenCount = Object.keys(loadPageSeen()).length;
+      wide.maxStops = seenCount + MORE_PAGE + 2;
+      wide.hardCeiling = wide.maxStops;
       req.off = off;
       req.moreNext = wide.radiusM < MORE_RADIUS_MAX_M;
       locate(function (lat, lon, ageMin) {
@@ -1244,10 +1271,10 @@ function handleRequest(req) {
     // stop the user was trying to star. Older watch builds send no `w`; fall
     // back to the flip for them.
     var favs = loadFavs();
-    var key = String(req.a) + ":" + String(req.c);
+    var key = listStopKey(req.a, req.c);
     var fav = null;
     for (var i = 0; i < favs.length; i++) {
-      if (favs[i].agency + ":" + favs[i].code === key) { fav = favs[i]; break; }
+      if (listStopKey(favs[i].agency, favs[i].code) === key) { fav = favs[i]; break; }
     }
     var nowFav = req.w === undefined
       ? (fav && !fav.hide ? 0 : 1) // legacy watch: flip
@@ -1260,10 +1287,12 @@ function handleRequest(req) {
           agency: String(req.a), code: String(req.c), name: String(req.n || req.c)
         });
       }
-    } else if (nowFav) {
-      delete fav.hide;
     } else {
-      fav.hide = 1;
+      favs.forEach(function (f) {
+        if (listStopKey(f.agency, f.code) !== key) return;
+        if (nowFav) delete f.hide;
+        else f.hide = 1;
+      });
     }
     saveFavs(favs);
     clearRowsCache(); // the cached rows carry the old star flags

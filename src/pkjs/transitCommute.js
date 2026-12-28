@@ -1,4 +1,5 @@
 var schedules = require("./transitSchedule");
+var stopScale = require("./transit511").stopScale;
 
 var RTPI_BASE = "https://peninsulashuttles.com/api/rtpi?path=";
 var RTPI_CACHE_PREFIX = "rtpi.stops.v1.";
@@ -160,16 +161,19 @@ function findNearbyStops(lat, lon, settings, cb) {
   agencies.forEach(function (agency) {
     schedules.commuteDisplayStops(agency).forEach(function (stop) {
       var d = Infinity;
+      var eff = Infinity;
       stop.places.forEach(function (place) {
-        d = Math.min(d, distanceM(lat, lon, place.lat, place.lon));
+        var distance = distanceM(lat, lon, place.lat, place.lon);
+        d = Math.min(d, distance);
+        eff = Math.min(eff, distance / stopScale(agency, place.lat, place.lon, settings, stop.name));
       });
-      if (d <= radiusM) {
+      if (eff <= radiusM) {
         results.push({
           agency: agency,
           code: stop.code,
           name: stop.name,
           dist: Math.round(d),
-          eff: Math.round(d)
+          eff: Math.round(eff)
         });
       }
     });
@@ -345,16 +349,20 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
     for (var i = 0; i < stops.length; i++) {
       var stop = stops[i];
       if (stop.codes.indexOf(String(fav.code)) >= 0) {
-        var d = Infinity;
+        var rawDistance = Infinity;
+        var effective = Infinity;
         stop.places.forEach(function (place) {
-          d = Math.min(d, distanceM(lat, lon, place.lat, place.lon));
+          var distance = distanceM(lat, lon, place.lat, place.lon);
+          rawDistance = Math.min(rawDistance, distance);
+          effective = Math.min(effective, distance /
+            stopScale(fav.agency, place.lat, place.lon, settings, stop.name));
         });
-        d = Math.round(d);
+        var d = Math.round(rawDistance);
         entry.dist = d;
-        entry.eff = d;
+        entry.eff = Math.round(effective);
         entry.name = stop.name;
         entry.canonCode = stop.code;
-        if (d > maxCheckM) entry.far = 1;
+        if (effective > maxCheckM) entry.far = 1;
         entry.hasArr = schedules.hasArrivalsWithin(fav.agency, fav.code, now);
         break;
       }
