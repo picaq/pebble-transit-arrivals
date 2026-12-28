@@ -532,6 +532,7 @@ Pebble.addEventListener("webviewclosed", function (e) {
   var settings = {
     apiKey: String(val("ApiKey", "")).trim(),
     agencies: agencies,
+    knownExtraAgencies: loadSettings().knownExtraAgencies || [],
     agencyDefaultsVersion: AGENCY_DEFAULTS_VERSION,
     radiusM: Number(val("RadiusM", 500)) || 500,
     railRadiusX: Number(val("RailRadiusX", 1)) || 1,
@@ -1169,8 +1170,40 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
   });
 }
 
+var AGENCY_LABELS = {
+  SF: "SF Muni", BA: "BART", CT: "Caltrain", HCC: "HCC shuttle",
+  FCC: "FCC shuttle", AC: "AC Transit", GG: "Golden Gate Transit",
+  SM: "SamTrans", SB: "SF Bay Ferry"
+};
+
+function agencyOptions(settings) {
+  var codes = TOGGLED_AGENCIES.slice();
+  (settings.knownExtraAgencies || []).concat(settings.agencies).forEach(function (code) {
+    if (codes.indexOf(code) < 0) codes.push(code);
+  });
+  return codes.map(function (code) {
+    return [code, AGENCY_LABELS[code] || code, settings.agencies.indexOf(code) >= 0 ? 1 : 0];
+  });
+}
+
 function handleRequest(req) {
   var settings = loadSettings();
+  if (req.cmd === "agencies") {
+    if (req.a !== undefined) {
+      var options = agencyOptions(settings);
+      if (!options.some(function (option) { return option[0] === req.a; }) ||
+          (req.w !== 0 && req.w !== 1)) {
+        return respond(req.id, { type: "error", message: "Invalid agency" });
+      }
+      settings.knownExtraAgencies = options.map(function (option) { return option[0]; })
+        .filter(function (code) { return TOGGLED_AGENCIES.indexOf(code) < 0; });
+      settings.agencies = settings.agencies.filter(function (code) { return code !== req.a; });
+      if (req.w) settings.agencies.push(req.a);
+      saveSettings(settings);
+      clearRowsCache();
+    }
+    return respond(req.id, { type: "agencies", agencies: agencyOptions(settings) });
+  }
   var needs511 = settings.agencies.some(function (agency) {
     return agency !== "HCC" && agency !== "FCC";
   });

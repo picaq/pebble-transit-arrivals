@@ -236,11 +236,13 @@ foreground on the phone, or `pebble install` fails with
 
 | Button | Stop list screen | Arrivals screen |
 |---|---|---|
-| Up | Move selection (refresh nearby stops if already at top) | Scroll up (refresh if already at top); with a route cursor showing, move it to the previous route |
+| Up | Move selection (refresh nearby stops if already at top). **Hold to open Agencies** | Scroll up (refresh if already at top); with a route cursor showing, move it to the previous route |
 | Down | Move selection (load more stops if already at the bottom) | Scroll down (load more arrivals at the bottom); with a cursor showing, move it to the next route. **Hold to show the cursor** |
 | Select | Open stop’s arrivals | ★ favorite the stop (hold to unfavorite). **With a cursor showing: pin that route** |
 | Back | Exit the app (the pinned stop is kept) | Put the cursor away, or return to the stop list |
 | **Up + Back together** | Exit the app, **keeping** the pinned stop | Exit the app, **keeping** the pinned stop |
+
+**Change agencies on the watch:** hold Up for half a second from the stop list. Use Up/Down to select an agency, Select to enable or disable it, and Back to return to a refreshed stop list. The phone must be connected to save the setting.
 
 Two things are worth calling out because they are not guessable:
 
@@ -267,9 +269,7 @@ straight back to it, counting down. That works with the phone off, out of
 range, or out of battery, because the times are stored as real clock times
 rather than “4 minutes” — they stay right however long the watch sits,
 and
-stale ones simply drop off. Caltrain arrivals also show each train’s scheduled
-clock time at the selected stop below its service type; pinned arrivals keep
-that time when reopened offline.
+stale ones simply drop off.
 
 **Back and Up together** leaves the app and keeps all of that. **A plain Back
 off the stop list** leaves and forgets it: that is how you say you are done.
@@ -300,9 +300,6 @@ counts down from the watch’s own copy.
 
 The stop-count setting is a **starting default, not a limit**: press Down at
 the bottom of the list to load more, farther stops, as many times as you like.
-The phone keeps track of the stops it has already delivered, so later pages do
-not repeat them; saved favorites that did not fit on the opening page are
-included before farther ordinary stops.
 The phone keeps track of the stops it has already delivered, so later pages do
 not repeat them; saved favorites that did not fit on the opening page are
 included before farther ordinary stops.

@@ -153,8 +153,11 @@ const AGENCY_COLORS = {
                                        // single-color approximation here)
   HCC: render.makeColor(0, 192, 254),
   FCC: render.makeColor(128, 247, 115),
-  GCC: render.makeColor(64, 220, 185)
+  GCC: render.makeColor(0, 170, 128)
 };
+
+const AGENCY_CIRCLE = [6, 8, 10, 12, 12, 14, 14, 14, 14, 12, 12, 10, 8, 6];
+const AGENCY_CIRCLE_INNER = [4, 6, 8, 10, 10, 10, 10, 8, 6, 4];
 
 // Separator the phone puts before a stop's direction letter ("Bayshore · N").
 // Must stay in step with TOKEN_SEP in src/pkjs/index.js — the watch has to
@@ -342,9 +345,18 @@ const FIX_SUFFIX = "m old";
 
 const MODE_LIST = 0;
 const MODE_ARRIVALS = 1;
+const MODE_AGENCIES = 2;
+const AGENCY_ROW_H = 26;
+const VISIBLE_AGENCIES = Math.floor((render.height - HEADER_H - 18) / AGENCY_ROW_H);
 
 const state = {
   mode: MODE_LIST,
+  agencyRows: [],
+  agencySel: 0,
+  agencyTop: 0,
+  agencyPending: false,
+  agencyStatus: "",
+  upTimer: null,
   status: "Loading…",         // status line when a screen has no rows yet
   rows: [],                   // display rows currently shown
   sel: 0,                     // selected row index
@@ -688,6 +700,19 @@ function draw() {
         render.drawText(row.subtitle, fontSub, sub, 6 + row.agencyW, y + 22);
       }
     }
+  } else if (state.mode === MODE_AGENCIES) {
+    drawHeader("Agencies", state.agencyPending);
+    for (let i = 0; i < VISIBLE_AGENCIES; i++) {
+      const idx = state.agencyTop + i;
+      if (idx >= state.agencyRows.length) break;
+      const row = state.agencyRows[idx];
+      const y = HEADER_H + i * AGENCY_ROW_H;
+      if (idx === state.agencySel) render.fillRectangle(ACCENT, 0, y, 4, AGENCY_ROW_H);
+      drawCircleMarker(AGENCY_COLORS[row[0]] || SUB_GRAY, 16, y + 6, !!row[2]);
+      render.drawText(row[1], fontRow, AGENCY_COLORS[row[0]] || SUB_GRAY, 32, y + 2);
+    }
+    render.drawText(state.agencyStatus || (state.agencyPending && !state.agencyRows.length
+      ? "Loading…" : "Select to toggle"), fontSub, SUB_GRAY, 4, render.height - 18);
   } else {
     // Fit the stop name to the bar in-frame, once per stop (same lazy pattern
     // as fitVisibleRows — measurement is only safe inside begin()/end()).
@@ -1461,6 +1486,69 @@ function rememberStop() {
   savePin(state.stop, state.arrivals, state.arrivalsAt, state.lastLine);
 }
 
+function drawCircleMarker(color, x, y, filled) {
+  for (let j = 0; j < AGENCY_CIRCLE.length; j++) {
+    render.fillRectangle(color, x + 7 - AGENCY_CIRCLE[j] / 2, y + j,
+                         AGENCY_CIRCLE[j], 1);
+  }
+  if (!filled) {
+    for (let j = 0; j < AGENCY_CIRCLE_INNER.length; j++) {
+      render.fillRectangle(WHITE, x + 7 - AGENCY_CIRCLE_INNER[j] / 2, y + 2 + j,
+                           AGENCY_CIRCLE_INNER[j], 1);
+    }
+  }
+}
+
+function fetchAgencies(code, want) {
+  if (state.agencyPending) return;
+  state.agencyPending = true;
+  state.agencyStatus = "";
+  draw();
+  protocol.agencies(code, want).then(resp => {
+    state.agencyPending = false;
+    if (state.mode !== MODE_AGENCIES) return;
+    state.agencyRows = resp.agencies || [];
+    state.agencySel = Math.min(state.agencySel, Math.max(0, state.agencyRows.length - 1));
+    state.agencyTop = Math.min(state.agencyTop, state.agencySel);
+    draw();
+  }).catch(() => {
+    state.agencyPending = false;
+    if (state.mode !== MODE_AGENCIES) return;
+    state.agencyStatus = "Select to retry";
+    draw();
+  });
+}
+
+function openAgencies() {
+  state.mode = MODE_AGENCIES;
+  state.rows = [];
+  state.listRefreshing = false;
+  state.agencyRows = [];
+  state.agencySel = 0;
+  state.agencyTop = 0;
+  state.agencyStatus = "";
+  fetchAgencies();
+}
+
+function closeAgencies() {
+  state.mode = MODE_LIST;
+  state.agencyRows = [];
+  state.sel = 0;
+  state.top = 0;
+  state.listText = "";
+  state.fixText = "";
+  state.status = "Finding stops…";
+  draw();
+  fetchNearby(true);
+}
+
+function agencySelectTap() {
+  if (state.agencyPending) return;
+  const row = state.agencyRows[state.agencySel];
+  if (state.agencyStatus || !row) fetchAgencies();
+  else fetchAgencies(row[0], row[2] ? 0 : 1);
+}
+
 function closeArrivals() {
   stopRefreshTimer();
   state.mode = MODE_LIST;
@@ -1505,7 +1593,21 @@ new Button({
   onPush(down, type) {
     if (!down) {
       if (type === "back") state.backHeld = false;
-      if (type === "up") state.upHeld = false;
+      if (type === "up") {
+        state.upHeld = false;
+        if (state.upTimer) {
+          Timer.clear(state.upTimer);
+          state.upTimer = null;
+          if (!state.chordFired && state.mode === MODE_LIST) {
+            if (state.sel > 0) { state.sel--; clampScroll(); draw(); }
+            else if (Date.now() >= state.refrOkAt) {
+              state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
+              if (!state.nearbyPending) refreshList();
+            }
+          }
+        }
+      }
+      if (type === "select" && state.mode === MODE_AGENCIES && !state.chordFired) agencySelectTap();
       // Releasing before a long-press timer fires cancels it — Select's and
       // Down's holds act MID-hold, so the screen changes while the button is
       // still down and you know it took before you let go.
@@ -1527,6 +1629,7 @@ new Button({
       // is what leaves room for Up to join it: pressing Back must not close
       // the screen before we can see whether a chord is forming.
       if (type === "back" && state.mode === MODE_ARRIVALS) backTap();
+      else if (type === "back" && state.mode === MODE_AGENCIES) closeAgencies();
       return;
     }
 
@@ -1546,15 +1649,10 @@ new Button({
     if (state.pinMsg) state.pinMsg = "";
     if (state.mode === MODE_LIST) {
       if (type === "up") {
-        if (state.sel > 0) { state.sel--; clampScroll(); draw(); }
-        else if (Date.now() >= state.refrOkAt) {
-          // At the top: pull-to-refresh. fresh:1 always — the list data is
-          // replaced wholesale, so the stale echo would just add a second
-          // parse. Cooldown: REFRESH_COOLDOWN_MS. The list stays scrollable
-          // and selectable while the request is out (header shows "…").
-          state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
-          if (!state.nearbyPending) refreshList(); // else in flight: no-op
-        }
+        if (!state.upTimer) state.upTimer = Timer.set(() => {
+          state.upTimer = null;
+          if (state.mode === MODE_LIST && !state.chordFired) openAgencies();
+        }, LONGPRESS_MS);
       } else if (type === "down") {
         if (state.sel < state.rows.length - 1) {
           state.sel++; clampScroll(); draw();
@@ -1567,6 +1665,16 @@ new Button({
         // Back leaves, and leaving from the root means done — the launcher
         // line goes with it (exitApp). To leave and KEEP it, use the chord.
         exitApp();
+      }
+    } else if (state.mode === MODE_AGENCIES) {
+      if (type === "up" || type === "down") {
+        state.agencySel = Math.max(0, Math.min(state.agencyRows.length - 1,
+          state.agencySel + (type === "up" ? -1 : 1)));
+        if (state.agencySel < state.agencyTop) state.agencyTop = state.agencySel;
+        else if (state.agencySel >= state.agencyTop + VISIBLE_AGENCIES) {
+          state.agencyTop = state.agencySel - VISIBLE_AGENCIES + 1;
+        }
+        draw();
       }
     } else {
       if (type === "select" && state.selLine) {
