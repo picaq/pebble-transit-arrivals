@@ -30,13 +30,13 @@ const MAX_ARRIVALS = 6;
 // Short keys and positional arrays rather than named fields, for the same
 // reason the wire format uses them: this string is parsed on a 32 KB arena.
 //   { s: [agency, code, name, fav], t: fetchedAtMs, l: pinnedLine|0,
-//     a: [[line, dest, whenMs, colorCode, trainNumber, scheduledWhenMs], …] }
+//     a: [[line, dest, whenMs, colorCode, trainNumber, scheduledWhenMs, scheduleOnly, scheduledClock], …] }
 export function savePin(stop, arrivals, arrivalsAt, line) {
   const a = [];
   for (let i = 0; i < arrivals.length && a.length < MAX_ARRIVALS; i++) {
     const x = arrivals[i];
-    if (x.k || x.t || x.q !== undefined) {
-      a.push([x.line, x.dest, x.whenMs, x.k || 0, x.t || 0, x.q || 0]);
+    if (x.k || x.t || x.q !== undefined || x.s || x.h) {
+      a.push([x.line, x.dest, x.whenMs, x.k || 0, x.t || 0, x.q || 0, x.s ? 1 : 0, x.h || 0]);
     } else {
       a.push([x.line, x.dest, x.whenMs]);
     }
@@ -77,6 +77,8 @@ export function loadPin() {
     if (x[3]) a.k = x[3];
     if (x[4]) a.t = x[4];
     if (x[5]) a.q = x[5];
+    if (x[6]) a.s = 1;
+    if (x[7]) a.h = x[7];
     arrivals.push(a);
   }
   return {

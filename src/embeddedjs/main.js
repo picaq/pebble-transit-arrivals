@@ -368,6 +368,7 @@ const state = {
                               // OFFLINE_FALLBACK_MS to show the offline countdown
                               // without waiting out the 15 s request timeout
   arrTop: 0,                   // first visible arrival (scroll window)
+  selTrain: "",
   selLine: "",                // the route the cursor is on, "" = no cursor. This,
                               // not arrSel, is what draw() compares against: the
                               // cursor picks a ROUTE, and a route arrives more
@@ -746,7 +747,8 @@ function draw() {
             a.scheduleMinX = ARRIVAL_TEXT_X +
               (a.t
                 ? render.getTextWidth(a.trainText, fontLine) + TRAIN_LABEL_GAP +
-                  render.getTextWidth(a.lineText, fontAgency)
+                  Math.max(render.getTextWidth(a.lineText, fontAgency),
+                    a.h ? render.getTextWidth(a.h, fontSub) : 0)
                 : render.getTextWidth(a.lineText, fontLine)) + SCHEDULE_GAP;
           }
           a.minDirty = false;
@@ -765,7 +767,7 @@ function draw() {
         // means the row you care about is still rendered the way you were
         // already reading it — a selection bar would recolor it instead.
         // Three comparisons against constants; allocates nothing.
-        const off = state.selLine !== "" && a.line !== state.selLine;
+        const off = state.selLine !== "" && (state.selTrain && !state.selLocked ? a.t !== state.selTrain : a.line !== state.selLine);
         const minFg = a.s
           ? (off ? SUB_GRAY_DIM : GRAY)
           : (off ? BLACK_DIM : BLACK);
@@ -783,7 +785,11 @@ function draw() {
           render.drawText(a.trainText, fontLine,
                           off ? a.lineDim : a.lineColor, ARRIVAL_TEXT_X, y);
           render.drawText(a.lineText, fontAgency,
-                          off ? a.lineDim : a.lineColor, a.trainX, y + 5);
+                          off ? a.lineDim : a.lineColor, a.trainX, y + (a.h ? 0 : 5));
+          if (a.h) {
+            render.drawText(a.h, fontSub, off ? BLACK_DIM : BLACK,
+                            a.trainX, y + 11);
+          }
         } else {
           render.drawText(a.lineText, fontLine,
                           off ? a.lineDim : a.lineColor, ARRIVAL_TEXT_X, y);
@@ -912,6 +918,7 @@ function prepareArrivals(list) {
       a.scheduleMinStr = scheduleMin <= 0 ? "Now" : String(scheduleMin);
     }
     if (a.t) a.trainText = String(a.t);
+    if (a.h) a.h = a.h.replace(/[ap]$/, "");
     // The phone does not cap `min`, so infrequent/late-night service really
     // does send 100+; three Leco-Bold 26 digits run into the route text.
     a.minFont = (a.s || a.min <= 0 || a.min > 99) ? fontNarrow : fontBig;
@@ -1272,7 +1279,7 @@ function fetchArrivals() {
       if (state.selLine) {
         let at = -1;
         for (let i = 0; i < state.arrivals.length; i++) {
-          if (state.arrivals[i].line === state.selLine) { at = i; break; }
+          if (state.selTrain && !state.selLocked ? state.arrivals[i].t === state.selTrain : state.arrivals[i].line === state.selLine) { at = i; break; }
         }
         setArrSel(at);
       }
@@ -1389,11 +1396,13 @@ function setArrSel(i) {
   if (i < 0 || !state.arrivals.length) {
     state.arrSel = -1;
     state.selLine = "";
+    state.selTrain = "";
     state.selLocked = false;
     return;
   }
   state.arrSel = i;
   state.selLine = state.arrivals[i].line;
+  state.selTrain = state.stop && state.stop.agency === "CT" ? state.arrivals[i].t || "" : "";
   if (state.arrSel < state.arrTop) state.arrTop = state.arrSel;
   else if (state.arrSel >= state.arrTop + VISIBLE_ARRIVALS) {
     state.arrTop = state.arrSel - VISIBLE_ARRIVALS + 1;
@@ -1429,7 +1438,7 @@ function moveArrSel(dir) {
   for (;;) {
     i += dir;
     if (i < 0 || i >= state.arrivals.length) return; // no further route that way
-    if (state.arrivals[i].line !== state.selLine) break;
+    if (state.stop.agency === "CT" || state.arrivals[i].line !== state.selLine) break;
   }
   setArrSel(i);
   draw();

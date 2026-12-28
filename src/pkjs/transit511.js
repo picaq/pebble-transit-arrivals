@@ -935,7 +935,7 @@ function anyArrivalsCache(cacheKey) {
   return disk;
 }
 
-function serveArrivals(list) {
+function serveArrivals(list, asof) {
   var now = Date.now();
   var out = [];
   for (var i = 0; i < list.length; i++) {
@@ -944,11 +944,12 @@ function serveArrivals(list) {
     var a = {
       line: list[i].line,
       dest: list[i].dest,
-      min: Math.max(0, Math.round(ms / 60000))
+      min: Math.max(0, Math.round((list[i].when - (asof || now)) / 60000))
     };
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
     if (list[i].s) a.s = 1;
     if (list[i].t) a.t = list[i].t;
+    if (list[i].h) a.h = list[i].h;
     if (list[i].q) a.q = list[i].q;
     out.push(a);
   }
@@ -1000,12 +1001,20 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
   var cacheKey = agency + ":" + stopCode;
   var cached = anyArrivalsCache(cacheKey);
   var hasSchedule = schedule.hasScheduleFallback(agency, stopCode);
+  function withSchedule(list, asof) {
+    var now = Date.now();
+    var upcoming = list.filter(function (a) { return a.when >= now - 60000; });
+    if (hasSchedule) {
+      upcoming = schedule.supplementArrivals(upcoming,
+        schedule.getArrivals(agency, stopCode, now, MAX_ARRIVALS), limit);
+    }
+    return serveArrivals(upcoming, asof).slice(0, limit);
+  }
   // Reuse the cache only if it holds at least as many as now requested (a
   // "load more" asks for more than the last fetch stored).
   if (cached && Date.now() - cached.ts < ARRIVALS_TTL_MS && cached.lim >= limit) {
-    var cachedServed = serveArrivals(cached.list);
-    var cachedHasTrainNumbers = cachedServed.every(function (a) { return !!a.t; });
-    if (cachedServed.length && (agency !== "CT" || cachedHasTrainNumbers)) {
+    var cachedServed = withSchedule(cached.list, cached.ts);
+    if (cachedServed.length) {
       return cb(null, cachedServed, cached.ts);
     }
     if (hasSchedule) {
@@ -1022,9 +1031,8 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
   function fallback(err) {
     var cachedServed = [];
     if (cached) {
-      cachedServed = serveArrivals(cached.list);
-      var cachedHasTrainNumbers = cachedServed.every(function (a) { return !!a.t; });
-      if (cachedServed.length && (agency !== "CT" || cachedHasTrainNumbers)) {
+      cachedServed = withSchedule(cached.list, cached.ts);
+      if (cachedServed.length) {
         console.log("511: " + err.message + " — serving arrivals from " +
           Math.round((Date.now() - cached.ts) / 1000) + "s ago");
         return cb(null, cachedServed, cached.ts);
@@ -1095,6 +1103,8 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       if (!name) continue;
       var entry = {
         line: name.slice(0, 10),
+        dir: String(mvj.DirectionRef || ""),
+        rawLine: String(mvj.LineRef || name),
         dest: cleanDest(agency, Array.isArray(mvj.DestinationName)
           ? mvj.DestinationName[0]
           : mvj.DestinationName),
@@ -1112,9 +1122,13 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
         }
         if (trainNo) entry.t = trainNo;
         if (!reliable) entry.s = 1;
-        if (reliable && aimed) {
-          var scheduleMs = Date.parse(aimed);
-          if (isFinite(scheduleMs) && Math.abs(scheduleMs - whenMs) > 120000) {
+        var scheduleMs = aimed ? Date.parse(aimed) : NaN;
+        if (!isFinite(scheduleMs) && trainNo) {
+          scheduleMs = schedule.caltrainScheduledTime(stopCode, trainNo, whenMs);
+        }
+        if (scheduleMs !== null && isFinite(scheduleMs)) {
+          if (trainNo) entry.h = schedule.scheduledClockTime(scheduleMs);
+          if (reliable && Math.abs(scheduleMs - whenMs) > 120000) {
             entry.q = scheduleMs;
           }
         }
@@ -1127,7 +1141,8 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
           entry.q = busScheduleMs;
         }
       }
-      if (agency === "SM" && !reliable) entry.s = 1;
+      if (!reliable) entry.s = 1;
+      if (aimed && isFinite(Date.parse(aimed))) entry.scheduledWhen = Date.parse(aimed);
       if (agency === "BA") {
         // Color-named BART lines keep their full name on the arrivals screen
         // but carry a matching color code the watch maps to its palette
@@ -1141,6 +1156,13 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
     // An empty result is not worth persisting over a list that still has
     // trains in it — 511 returns nothing at all during a service outage, and
     // overwriting would throw away the last thing we knew.
+    if (hasSchedule && !list.some(function (a) { return !a.s; }) &&
+        cached && now - cached.ts <= 2 * ARRIVALS_TTL_MS) {
+      var recentLive = serveArrivals(cached.list, cached.ts).filter(function (a) {
+        return !a.s;
+      });
+      if (recentLive.length) return cb(null, withSchedule(cached.list, cached.ts), cached.ts);
+    }
     var entry = { ts: now, lim: limit, list: list };
     fullArrivalsCache[cacheKey] = entry;
     if (list.length || !cached) saveArrivalsDisk(cacheKey, entry);
@@ -1148,8 +1170,8 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       var scheduled = schedule.getArrivals(agency, stopCode, now, limit);
       if (scheduled.length) return cb(null, serveArrivals(scheduled), now);
     }
-    cb(null, serveArrivals(list), now);
-  }, agency === "CT" ? 8000 : undefined);
+    cb(null, withSchedule(list, now), now);
+  }, hasSchedule ? 8000 : undefined);
 }
 
 // The persisted arrivals for one stop, absolute times intact: [{line, dest,
@@ -1161,8 +1183,26 @@ function cachedArrivals(agency, stopCode) {
   return e ? { ts: e.ts, list: e.list } : null;
 }
 
+var lastMapPattern = null;
+function fetchMapPatterns(agency, line, apiKey, cb) {
+  if (!apiKey) return cb(new Error("No 511 API key"));
+  var cached = loadStopCache(agency);
+  var key = agency + ":" + line;
+  if (lastMapPattern && lastMapPattern.key === key) {
+    return cb(null, lastMapPattern.data, cached && cached.alias);
+  }
+  var url = BASE + "/patterns?api_key=" + encodeURIComponent(apiKey) +
+    "&operator_id=" + encodeURIComponent(agency) + "&line_id=" + encodeURIComponent(line) + "&format=json";
+  getJSON(url, function (err, data) {
+    if (!err) lastMapPattern = { key: key, data: data };
+    cb(err, data, cached && cached.alias);
+  }, 8000);
+}
+
 module.exports = {
   findNearbyStops: findNearbyStops,
+  fetchMapStops: fetchStops,
+  fetchMapPatterns: fetchMapPatterns,
   getArrivals: getArrivals,
   cachedArrivals: cachedArrivals,
   getFavoriteStatus: getFavoriteStatus,

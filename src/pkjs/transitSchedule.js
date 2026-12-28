@@ -89,6 +89,33 @@ function caltrainTrainNumberAtTime(code, when) {
   );
 }
 
+function caltrainScheduledTime(code, trainNo, nearWhen) {
+  var stop = caltrainTrains.stopTimes[String(code)];
+  if (!stop || !trainNo) return null;
+  var best = null;
+  var bestDiff = Infinity;
+  for (var offset = -1; offset <= 1; offset++) {
+    var date = new Date(nearWhen);
+    date.setDate(date.getDate() + offset);
+    if (!inRange(dateKey(date), data.feedStart, data.feedEnd)) continue;
+    var pairs = stop[serviceType(date)] || [];
+    for (var i = 0; i < pairs.length; i += 2) {
+      if (caltrainTrainNumber(pairs[i + 1]) !== trainNo) continue;
+      var when = eventTime(date, pairs[i]);
+      var diff = Math.abs(when - nearWhen);
+      if (diff < bestDiff) { best = when; bestDiff = diff; }
+    }
+  }
+  return best;
+}
+
+function scheduledClockTime(when) {
+  var date = new Date(when);
+  var hour = date.getHours();
+  var minute = date.getMinutes();
+  return (hour % 12 || 12) + ":" + (minute < 10 ? "0" : "") + minute;
+}
+
 function commuteStopGroup(agency, code) {
   var route = data.commute[agency];
   var groups = route && route.stopGroups || {};
@@ -231,7 +258,10 @@ function caltrainArrivals(code, now, limit) {
           (day === "weekend" ? "weekend" : "weekday");
         var trainNo = caltrainTrainNumberAtStopTime(code, kind, times[t]);
         var arrival = { line: pattern[0], dest: pattern[1], when: when, s: 1 };
-        if (trainNo) arrival.t = trainNo;
+        if (trainNo) {
+          arrival.t = trainNo;
+          arrival.h = scheduledClockTime(when);
+        }
         out.push(arrival);
       }
     }
@@ -249,6 +279,38 @@ function getArrivals(agency, code, now, limit) {
       .slice(0, limit);
   }
   return commuteArrivals(agency, code, now, limit);
+}
+
+function supplementArrivals(arrivals, scheduled, limit) {
+  var result = arrivals.slice();
+  var counts = {};
+  arrivals.forEach(function (arrival) {
+    counts[arrival.line] = (counts[arrival.line] || 0) + 1;
+  });
+  var hasLive = arrivals.some(function (arrival) { return !arrival.s; });
+  var matched = {};
+  arrivals.forEach(function (arrival) {
+    var best = -1;
+    var bestDiff = Infinity;
+    scheduled.forEach(function (candidate, i) {
+      if (matched[i]) return;
+      if (arrival.t && candidate.t) {
+        if (arrival.t !== candidate.t) return;
+      } else if (arrival.line !== candidate.line) return;
+      var diff = Math.abs((arrival.scheduledWhen || arrival.q || arrival.when) - candidate.when);
+      if (diff < bestDiff) { best = i; bestDiff = diff; }
+    });
+    if (best >= 0 && ((arrival.t && arrival.t === scheduled[best].t) ||
+        bestDiff <= 5 * 60000)) matched[best] = true;
+  });
+  for (var i = 0; i < scheduled.length && result.length < limit; i++) {
+    var candidate = scheduled[i];
+    if (matched[i] || (hasLive && (counts[candidate.line] || 0) >= 3)) continue;
+    result.push(candidate);
+    counts[candidate.line] = (counts[candidate.line] || 0) + 1;
+  }
+  result.sort(function (a, b) { return a.when - b.when; });
+  return result;
 }
 
 function hasArrivalsWithin(agency, code, now, horizonMs) {
@@ -316,6 +378,7 @@ function commuteStopInfo(agency, cb) {
 module.exports = {
   data: data,
   getArrivals: getArrivals,
+  supplementArrivals: supplementArrivals,
   getServiceTimes: getServiceTimes,
   getStopArrivals: getStopArrivals,
   hasArrivalsWithin: hasArrivalsWithin,
@@ -325,6 +388,8 @@ module.exports = {
   scheduleLookaheadMs: SCHEDULE_LOOKAHEAD_MS,
   caltrainTrainNumber: caltrainTrainNumber,
   caltrainTrainNumberAtTime: caltrainTrainNumberAtTime,
+  caltrainScheduledTime: caltrainScheduledTime,
+  scheduledClockTime: scheduledClockTime,
   commuteStops: commuteStops,
   commuteDisplayStops: commuteDisplayStops,
   commuteStopGroup: commuteStopGroup,

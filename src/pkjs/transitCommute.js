@@ -271,9 +271,8 @@ function getAgencyArrivals(agency, stopCode, limit, now, cb) {
       var rtpiStop = known[code] || (map && map[code]);
       queryOne(code, rtpiStop, function (err, list) {
         if (err) console.log(agency + " RTPI arrivals " + code + ": " + err.message);
-        if (list && list.length) arrivals = arrivals.concat(list);
-        else arrivals = arrivals.concat(
-          schedules.getStopArrivals(agency, code, now, limit));
+        arrivals = arrivals.concat(schedules.supplementArrivals(list || [],
+          schedules.getStopArrivals(agency, code, now, 10), limit));
         if (--remaining) return;
         addScheduleComparisons(agency, stopCode, arrivals, now);
         cb(null, arrivals, now);
@@ -346,12 +345,11 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
     for (var i = 0; i < stops.length; i++) {
       var stop = stops[i];
       if (stop.codes.indexOf(String(fav.code)) >= 0) {
-        var rawDistance = Infinity;
+        var d = Infinity;
         stop.places.forEach(function (place) {
-          rawDistance = Math.min(rawDistance,
-            distanceM(lat, lon, place.lat, place.lon));
+          d = Math.min(d, distanceM(lat, lon, place.lat, place.lon));
         });
-        var d = Math.round(rawDistance);
+        d = Math.round(d);
         entry.dist = d;
         entry.eff = d;
         entry.name = stop.name;

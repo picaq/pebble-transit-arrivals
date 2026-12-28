@@ -1,5 +1,6 @@
 var transit511 = require("./transit511");
 var transitCommute = require("./transitCommute");
+var schedules = require("./transitSchedule");
 
 var COMMUTE_AGENCIES = { HCC: 1, FCC: 1 };
 var PAGE_CEILING = 14;
@@ -111,18 +112,16 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, agencies) {
         return a.line < b.line ? -1 : (a.line > b.line ? 1 : 0);
       });
       var page = combined.slice(0, limit);
-      var has251 = page.some(function (arrival) { return arrival.line === "251"; });
-      if (!has251) {
-        for (var i = limit; i < combined.length; i++) {
-          if (combined[i].line !== "251") continue;
-          if (page.length) page[page.length - 1] = combined[i];
-          else page.push(combined[i]);
-          page.sort(function (a, b) {
-            if (a.min !== b.min) return a.min - b.min;
-            return a.line < b.line ? -1 : (a.line > b.line ? 1 : 0);
-          });
-          break;
-        }
+      var preferredBus = combined.find(function (arrival) {
+        return arrival.line === "251" && !arrival.s;
+      }) || combined.find(function (arrival) { return arrival.line === "251"; });
+      if (preferredBus && page.indexOf(preferredBus) < 0) {
+        var replace = page.findIndex(function (arrival) { return arrival.line === "251"; });
+        page[replace >= 0 ? replace : page.length - 1] = preferredBus;
+        page.sort(function (a, b) {
+          if (a.min !== b.min) return a.min - b.min;
+          return a.line < b.line ? -1 : (a.line > b.line ? 1 : 0);
+        });
       }
       cb(null, page, now);
     };
@@ -134,7 +133,9 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, agencies) {
     transit511.getArrivals("SM", "341949", apiKey, limit,
       function (err, arrivals, asof) {
         if (err) console.log("Hillsdale 251 arrivals: " + err.message);
-        finish(arrivals, asof || now);
+        finish((arrivals || []).filter(function (arrival) {
+          return arrival.line === "251";
+        }), asof || now);
       });
     return;
   }
@@ -167,7 +168,20 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
 
 function getStopInfo(agency, apiKey, cb) {
   if (COMMUTE_AGENCIES[agency]) {
-    return transitCommute.getStopInfo(agency, apiKey, cb);
+    return transitCommute.getStopInfo(agency, apiKey, function (err, map) {
+      if (err) return cb(err);
+      if (schedules.hasArrivalsWithin("SM", "341949", Date.now())) {
+        map[HILLSDALE_CODE] = map[HILLSDALE_CODE] || { dirs: [], lines: [] };
+        return cb(null, map);
+      }
+      if (map[HILLSDALE_CODE] || !apiKey) return cb(null, map);
+      transit511.getStopInfo("SM", apiKey, function (busErr, busMap) {
+        if (!busErr && busMap && busMap["341949"]) {
+          map[HILLSDALE_CODE] = { dirs: [], lines: [] };
+        }
+        cb(null, map);
+      });
+    });
   }
   transit511.getStopInfo(agency, apiKey, cb);
 }

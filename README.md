@@ -267,7 +267,9 @@ straight back to it, counting down. That works with the phone off, out of
 range, or out of battery, because the times are stored as real clock times
 rather than “4 minutes” — they stay right however long the watch sits,
 and
-stale ones simply drop off.
+stale ones simply drop off. Caltrain arrivals also show each train’s scheduled
+clock time at the selected stop below its service type; pinned arrivals keep
+that time when reopened offline.
 
 **Back and Up together** leaves the app and keeps all of that. **A plain Back
 off the stop list** leaves and forgets it: that is how you say you are done.

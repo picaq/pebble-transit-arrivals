@@ -103,3 +103,26 @@ from the shared HCC/FCC/GCC Hillsdale shuttle stop (`4208876`), whether one or
 both shuttle toggles are enabled. When a 251 arrival is available, at least
 one is kept in each requested arrivals page, even when earlier shuttle
 departures would otherwise fill the page.
+
+The shared Hillsdale list row also counts 251 arrivals within the 135-minute
+availability window, regardless of the SamTrans toggle. Pinned arrivals retain
+their schedule-only styling when reopened offline.
+
+A live 251 prediction takes priority over a schedule-only 251 entry when
+reserving a place in the shared Hillsdale arrivals page. Recent live 511
+predictions survive a schedule-only refresh for up to 90 seconds from their
+original fetch, and missing Caltrain train numbers do not invalidate live
+predictions. Schedule-based providers use an eight-second 511 arrival timeout
+so fallback can return within the watch request deadline.
+
+Caltrain displays the scheduled clock time at the selected stop below its
+service type in regular Gothic 14, with no AM/PM suffix (for example, `8:23`). Live arrivals use the 511 aimed time or
+look up the train number in the GTFS stop-time table when the aimed time is
+missing. The clock time is fixed and stored with pinned arrivals.
+
+When an individual line has fewer than three upcoming arrivals, the phone
+adds timetable departures for that line up to three within the page limit.
+Entirely schedule-only results can fill the page. Existing rows are matched
+by train number or route and scheduled time to avoid duplicates. This
+applies to all stop detail screens. Agencies without a bundled timetable
+can use schedule-only aimed times supplied by 511.

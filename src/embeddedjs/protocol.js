@@ -48,7 +48,7 @@
  *                           // fix=N means these distances were measured from
  *                           // a REMEMBERED location fix N minutes old (GPS
  *                           // was off or refused); absent for a live fix.
- *   { id, type: "arrivals", arrivals: [{ line, dest, min, k?, s?, t?, q? }], asof }
+ *   { id, type: "arrivals", arrivals: [{ line, dest, min, k?, s?, t?, q?, h? }], asof }
  *                           // asof = epoch ms these predictions were FETCHED,
  *                           // which is not when they arrive: a phone-side
  *                           // cache hit, or a fallback served after a network
