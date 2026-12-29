@@ -16,8 +16,9 @@ module.exports = [
   {
     type: "text",
     defaultValue:
-      "Live Bay Area arrivals on your wrist. Data from 511.org — get a " +
-      "free API key at https://511.org/open-data/token (see the app README)."
+      "Live Bay Area arrivals on your wrist. 511.org agencies need a free " +
+      "API key from https://511.org/open-data/token. HCC and FCC shuttles " +
+      "use Peninsula Shuttles predictions and published schedules."
   },
   {
     type: "section",
@@ -42,6 +43,8 @@ module.exports = [
       { type: "toggle", messageKey: "AgencySF", label: "SF Muni", defaultValue: true },
       { type: "toggle", messageKey: "AgencyBA", label: "BART", defaultValue: true },
       { type: "toggle", messageKey: "AgencyCT", label: "Caltrain", defaultValue: true },
+      { type: "toggle", messageKey: "AgencyHCC", label: "HCC shuttle", defaultValue: true },
+      { type: "toggle", messageKey: "AgencyFCC", label: "FCC shuttle", defaultValue: true },
       { type: "toggle", messageKey: "AgencyAC", label: "AC Transit", defaultValue: true },
       { type: "toggle", messageKey: "AgencyGG", label: "Golden Gate Transit", defaultValue: true },
       { type: "toggle", messageKey: "AgencySM", label: "SamTrans", defaultValue: true },

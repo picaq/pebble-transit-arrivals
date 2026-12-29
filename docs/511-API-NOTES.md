@@ -122,6 +122,21 @@ array), and `MonitoredCall` with `ExpectedArrivalTime` /
 `ExpectedDepartureTime` / `Aimed*` ISO timestamps. Cancelled-trip info is
 also included in this feed.
 
+For Caltrain, the optional `FramedVehicleJourneyRef.DatedVehicleJourneyRef`
+identifies the trip. The phone maps that trip ID to the public train number
+from the checked-in Caltrain GTFS `trip_short_name` table. If the trip
+reference is absent, it matches `AimedArrivalTime` to the GTFS stop time. This
+keeps train numbers attached to the train's time at the selected station; it
+does not treat the SIRI `VehicleRef` as a train number.
+
+For Caltrain list availability, only reliable `Expected*` values count as
+live predictions; an aimed time or a visit marked `PredictionInaccurate` uses
+the GTFS fallback. The stop-list status remains active when the next reliable
+live prediction or GTFS train is within 135 minutes. On the arrivals screen,
+schedule-only minutes are gray in the left column; a reliable live prediction
+keeps its actual minute there and gets a gray aimed-time comparison after the
+route label only when the difference exceeds two minutes.
+
 `LineRef` values are agency-specific, and only *some* agencies mean “route”
 by it (`lineToken()` normalizes them):
 
