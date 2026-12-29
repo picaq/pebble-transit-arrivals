@@ -255,6 +255,7 @@ function downloadStops(agency, apiKey, cb) {
     if (err) return cb(err);
     var parsed = parseStops(data, agency);
     if (parsed.stops.length) saveStopCache(agency, parsed.stops, parsed.alias);
+    if (agency === "BA") railTransferHubs = null;
     cb(null, parsed.stops, parsed.alias);
   });
 }
@@ -370,11 +371,32 @@ function nearMetroHub(lat, lon) {
 // Reach/rank multiplier for one stop; 1 for ordinary stops (no scaling).
 // Deliberately agency-blind at the hubs: a Golden Gate or AC stop outside
 // Embarcadero is the same walk to the same train as Muni's own.
-function stopScale(agency, lat, lon, settings) {
+var railTransferHubs = null;
+function nearRailTransfer(lat, lon) {
+  if (!railTransferHubs) {
+    railTransferHubs = Object.keys(schedule.data.ct).map(function (code) {
+      var stop = schedule.data.ct[code];
+      return [stop[1], stop[2]];
+    });
+    var bart = loadStopCache("BA");
+    if (bart) bart.stops.forEach(function (stop) {
+      railTransferHubs.push([stop[2], stop[3]]);
+    });
+  }
+  for (var i = 0; i < railTransferHubs.length; i++) {
+    var hub = railTransferHubs[i];
+    if (Math.abs(lat - hub[0]) > 0.002 || Math.abs(lon - hub[1]) > 0.003) continue;
+    if (haversineMeters(lat, lon, hub[0], hub[1]) <= 200) return true;
+  }
+  return false;
+}
+
+function stopScale(agency, lat, lon, settings, name) {
   var x = Number(settings.railRadiusX) || 1;
   if (x <= 1) return 1;                   // multiplier off: nothing scales
   if (RAIL_AGENCIES[agency]) return x;    // whole-agency rail
-  return nearMetroHub(lat, lon) ? x : 1;  // any stop at a subway station
+  return nearMetroHub(lat, lon) || nearRailTransfer(lat, lon) ||
+    /\b(?:BART|Caltrain)\b/i.test(name || "") ? x : 1;
 }
 
 /**
@@ -456,7 +478,7 @@ function findNearbyStops(lat, lon, settings, cb) {
         var s = stops[i];
         var d = haversineMeters(lat, lon, s[2], s[3]);
         if (d <= scan) {
-          var mult = base > 1 ? base : stopScale(agency, s[2], s[3], settings);
+          var mult = base > 1 ? base : stopScale(agency, s[2], s[3], settings, s[1]);
           if (d > settings.radiusM * mult) continue;
           results.push({
             agency: agency,
@@ -802,7 +824,7 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
         // Per favorite, not per agency: a Muni favorite is scaled only if it
         // sits at a Metro hub, which takes the stop's own coordinates. An
         // unresolved favorite (dist -1) never reaches the far test.
-        var mult = dist >= 0 ? stopScale(agency, sLat, sLon, settings) : 1;
+        var mult = dist >= 0 ? stopScale(agency, sLat, sLon, settings, name) : 1;
         var entry = {
           agency: agency,
           code: code, // as stored, so the caller can match its record
@@ -1103,8 +1125,6 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       if (!name) continue;
       var entry = {
         line: name.slice(0, 10),
-        dir: String(mvj.DirectionRef || ""),
-        rawLine: String(mvj.LineRef || name),
         dest: cleanDest(agency, Array.isArray(mvj.DestinationName)
           ? mvj.DestinationName[0]
           : mvj.DestinationName),
@@ -1183,26 +1203,9 @@ function cachedArrivals(agency, stopCode) {
   return e ? { ts: e.ts, list: e.list } : null;
 }
 
-var lastMapPattern = null;
-function fetchMapPatterns(agency, line, apiKey, cb) {
-  if (!apiKey) return cb(new Error("No 511 API key"));
-  var cached = loadStopCache(agency);
-  var key = agency + ":" + line;
-  if (lastMapPattern && lastMapPattern.key === key) {
-    return cb(null, lastMapPattern.data, cached && cached.alias);
-  }
-  var url = BASE + "/patterns?api_key=" + encodeURIComponent(apiKey) +
-    "&operator_id=" + encodeURIComponent(agency) + "&line_id=" + encodeURIComponent(line) + "&format=json";
-  getJSON(url, function (err, data) {
-    if (!err) lastMapPattern = { key: key, data: data };
-    cb(err, data, cached && cached.alias);
-  }, 8000);
-}
-
 module.exports = {
   findNearbyStops: findNearbyStops,
-  fetchMapStops: fetchStops,
-  fetchMapPatterns: fetchMapPatterns,
+  stopScale: stopScale,
   getArrivals: getArrivals,
   cachedArrivals: cachedArrivals,
   getFavoriteStatus: getFavoriteStatus,

@@ -300,6 +300,12 @@ counts down from the watch’s own copy.
 
 The stop-count setting is a **starting default, not a limit**: press Down at
 the bottom of the list to load more, farther stops, as many times as you like.
+The phone keeps track of the stops it has already delivered, so later pages do
+not repeat them; saved favorites that did not fit on the opening page are
+included before farther ordinary stops.
+The phone keeps track of the stops it has already delivered, so later pages do
+not repeat them; saved favorites that did not fit on the opening page are
+included before farther ordinary stops.
 Each press searches farther out than the last (5 km, 10, 20, …), so you can keep
 going until there is genuinely nothing left to find. The watch holds the most
 recent 24 rows in memory (favorites always stay pinned at the top), so stops you

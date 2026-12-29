@@ -124,7 +124,7 @@ export function saveRows(rows) {
   const r = [];
   for (let i = 0; i < rows.length && r.length < ROWS_MAX; i++) {
     const x = rows[i];
-    r.push([x.agency, x.code, x.name, x.sub, x.fav ? 1 : 0, x.dim ? 1 : 0]);
+    r.push([x.agency, x.code, x.name, x.sub, x.fav ? 1 : 0, x.dim ? 1 : 0, x.block ? 1 : 0, x.displayAgency || 0]);
   }
   if (!r.length) return;
   try {
@@ -155,6 +155,8 @@ export function loadRows() {
     const r = { a: x[0], c: x[1], n: x[2], s: x[3] };
     if (x[4]) r.f = 1;
     if (x[5]) r.m = 1;
+    if (x[6]) r.b = 1;
+    if (x[7]) r.d = x[7];
     rows.push(r);
   }
   return {

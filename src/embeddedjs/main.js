@@ -467,6 +467,7 @@ function setRowsFromResponse(list) {
     const row = {
       agency: r.a, code: r.c, name: r.n, sub: r.s, fav: !!r.f, dim: !!r.m
     };
+    if (r.b) row.block = true;
     if (r.d) row.displayAgency = r.d;
     return row;
   });
@@ -481,7 +482,7 @@ function setRowsFromResponse(list) {
   // nearby block wearing its ★, and it is a row the phone handed over, so it
   // must count toward `off` or the next page skips a stop.
   let i = 0;
-  while (i < state.rows.length && state.rows[i].fav) i++;
+  while (i < state.rows.length && state.rows[i].block) i++;
   state.moreOff = state.rows.length - i;
   clampScroll();
 }
@@ -496,7 +497,7 @@ function trimRetained() {
   const over = state.rows.length - LIST_RETAIN_MAX;
   if (over <= 0) return;
   let favCount = 0;
-  while (favCount < state.rows.length && state.rows[favCount].fav) favCount++;
+  while (favCount < state.rows.length && state.rows[favCount].block) favCount++;
   // Never evict favorites, and always leave at least one nearby row.
   const drop = Math.min(over, state.rows.length - favCount - 1);
   if (drop <= 0) return;
