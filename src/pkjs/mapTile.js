@@ -298,6 +298,9 @@ function line(req, pattern, names, selected, count) {
 }
 
 module.exports = {
+  journey: function (req, pattern, names, selected, key) {
+    return cachedTile(req, key, function () { return line(req, pattern, names, selected); });
+  },
   network: function (req, title, grid) {
     var key = [req.a, req.p || 0, grid].join(":");
     return cachedTile(req, key, function () { return network(req, title, grid); });

@@ -28,10 +28,10 @@ int main(void) {
     // pool at its ceiling is at its ceiling for good: slot was the wall, and
     // it is the pool that holds the retained rows, the arrivals, and the
     // program structure itself.
-    .stack = 6 * 1024,   // XS stack — 2 KB returned; 3.1 KB over the measured peak
+    .stack = 5 * 1024,   // XS stack — 2.2 KB over the measured peak
     .slot = 38 * 1024,   // JS objects — the wall; +6 KB, of which 2 KB is the stack's
-    .chunk = 32 * 1024,  // strings/buffers/bytecode (~13 KB is the code itself)
-    // Sum 76 KB, up from 72 KB. The heaps come out of the ~122 KB emery app
+    .chunk = 31232,     // strings/buffers; see playbook §B for measured allocation
+    // Sum 73.5 KiB, up from 72 KiB. The heaps come out of the ~122 KB emery app
     // heap, which the same capture showed with only 10,252 B unclaimed — so
     // this spends 4 KB of that and leaves ~6 KB. If a future bump is rejected
     // the failure is loud: moddable_createMachine ignores a record it cannot

@@ -19,6 +19,7 @@ change — that’s how it stays trustworthy.
 
 | Symptom | Actual class | Go to |
 |---|---|---|
+| `fxMapArchive failed (in ArchivePebbleResource)` | Check the archive and temporary native allocation budget before app initialization. See §B, Journey tracking startup. |
 | Blank white/grey screen after a *successful* build+install | Uncaught exception during module evaluation (usually an invalid Poco font pair). **Not** a rendering bug. | §A |
 | `Alloy: Fatal Error / memory full` on the watch | XS allocator failure. Often **fragmentation from allocation churn**, not a leak, and not exhaustion. | §B |
 | `pebble ping`/`install`/`logs` hang, then `TimeoutError` on `fetch_watch_info` | Environment/toolchain problem. **Never app code.** Do not touch the source. | §C |
@@ -537,14 +538,59 @@ response rendered successfully: native free 3888 B, chunk usage 10700/32768,
 and slot usage 29728/38896. The combined changes are verified for that
 startup path; the individual cause of the original crash remains unisolated.
 
+### Journey tracking startup (2026-12-28)
+
+On Emery, the SDK 4.33.1 host opens a single `ArchiveResource` before
+creating the application compartment. The Pebble resource loader calls
+`fxMapArchive` with a 256 B buffer. In the installed Moddable SDK, see
+`build/devices/pebble/host/main.js`,
+`build/devices/pebble/modules/archive-resource/ArchivePebbleResource.c`
+and `xs/sources/xsAPI.c`. During mapping the archive coexists with 1024 B
+scratch, that buffer, two bytes per symbol and the MAPS payload. These
+temporary allocations are freed on return. A later module import defers
+evaluation but still pays for the module in the archive. Phone data and
+message buffers are separate from this startup step.
+
+| Watch archive | Stack / slot / chunk (KiB) | Observed launch |
+| --- | --- | --- |
+| Stable 38,667 B | 6 / 38 / 32 | Passed |
+| Journey 40,132 B | 6 / 38 / 32 | Mapping failed |
+| Journey 39,790 B | 5 / 38 / 32 and 4 / 38 / 32 | Mapping failed |
+| Same 39,790 B | 5 / 38 / 28 | Passed, only 1,108 B chunk free in one sample |
+| Same 39,790 B | 4.5 / 38 / 31 | Passed, 2,732 B native free, 27,512/31,744 chunk and 34,080/38,896 slots in one sample |
+
+The stable and retry archives had 480 and 481 symbols and 4,898 and
+5,078 B MAPS payloads. The estimated combined increase was 1,305 B before
+allocator overhead. The controlled pool changes implicated native memory
+pressure. The generic error alone cannot identify which allocation failed.
+Use a scratch build and compare identical archive bytes while varying the
+creation record. The smaller pools are diagnostic results. Before release,
+check peak stack and chunk use during list refresh, arrivals, color maps
+and repeated tracking updates. Prefer shrinking the compiled archive and
+its reference table to cutting the runtime buffers needed by those screens.
+
+### Geographic journey and destination selection (2026-12-29)
+
+The 39,959-byte journey archive installed but failed to map with the
+5/38/32 KiB pools. The identical archive booted with 5/38/30.5 KiB. A
+40,172-byte diagnostic with the same pools loaded 14 rows, opened a
+Caltrain diagram, tracked a simulated southbound run, switched to the
+geographic map, selected a destination, switched back, and refreshed
+successfully. Native memory was 2,500–2,812 B free. Stack reached
+4,576/5,120 B during startup and chunks reached 31,064/31,232 B before
+collection. Slot use reached 37,248/38,896 B during destination selection.
+The current allocation is tight. Keep future watch code and response
+growth small and verify peak use before changing pool sizes again.
+
 ### Shared bitmap for network and line maps
 
 Moving the legacy grid conversion to the phone and reusing the rail tile
-renderer reduced the map archive from 39,790 to 38,731 bytes. A separate 39,113-byte diagnostic with a 5 KiB stack, 38 KiB slots and
-32 KiB chunks loaded rows, opened the 251 diagram, overview and overlapping
-zoom pages, then returned to the diagram. The earlier 4.5 KiB stack test
-reached 4,592 of 4,608 bytes on relaunch. Keep that margin in mind before
-reducing the stack again.
+renderer reduced the journey archive from 39,790 to 38,731 bytes. A separate
+39,113-byte diagnostic with a 5 KiB stack, 38 KiB slots and 32 KiB chunks
+loaded rows, opened the 251 diagram, overview and overlapping zoom pages,
+returned to the diagram and refreshed Caltrain tracking. The earlier 4.5 KiB
+stack test reached 4,592 of 4,608 bytes on relaunch. Keep that margin in
+mind before reducing the stack again.
 
 ### BART color map slot exhaustion (2026-12-28)
 

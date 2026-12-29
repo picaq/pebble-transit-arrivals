@@ -191,3 +191,15 @@ list before loading the map. Agency overviews expand the selected quadrant into 
 one-bit bitmap (2 KB). A single tinted bitmap draw replaces the per-span
 rectangle loop. The bitmap is released when leaving the agency overview.
 No extra font or bitmap resource is bundled.
+
+## Caltrain journey destination
+
+Start tracking by holding Select on a train diagram. Tap Select to switch
+between the geographic view and the travel-order list. Hold Down during
+tracking to select a destination, use Up/Down to choose a station and tap
+Select to confirm. Both views show a destination ETA based on live
+predictions, GPS progress and the timetable. Back from geography returns
+to the list. The pointy geographic arrow follows the GPS projection and the direction of the Caltrain corridor
+when available and uses the next stopping point as a forecast otherwise.
+A short vibration signals approach to the destination and a double vibration
+signals GPS-confirmed arrival. Each alert fires once per destination selection.

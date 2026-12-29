@@ -23,6 +23,7 @@
 import Poco from "commodetto/Poco";
 import Bitmap from "commodetto/Bitmap";
 import Button from "pebble/button";
+import Vibes from "pebble/vibes";
 import Timer from "timer";
 import protocol from "./protocol";
 import { savePin, loadPin, clearPin, saveRows, loadRows } from "./pinned";
@@ -1063,7 +1064,7 @@ function fetchNearby(fresh) {
     .then(resp => {
       state.nearbyPending = false;
       state.listRefreshing = false;
-      if (state.mode === MODE_AGENCIES) return;
+      if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
       // resp.fix: the phone could not get a live position and ranked these
       // stops from a remembered one, N minutes old. Say so rather than let a
       // list built from where you were an hour ago read as where you are.
@@ -1120,6 +1121,8 @@ protocol.onBeforeParse = (raw) => {
   } else if (state.refreshing && raw.indexOf('"type":"arrivals"') !== -1) {
     state.arrivals = [];
     state.arrivalsStatus = "Refreshing…"; // insurance if a draw slips in
+  } else if (state.mode === MODE_MAP && state.mapReq && state.mapReq.track && !state.mapReq.geo && raw.indexOf('"tracking":1') !== -1) {
+    state.mapData = null;
   }
 };
 
@@ -1140,7 +1143,7 @@ function fetchMore() {
   protocol.moreStops(state.moreOff, state.morePage)
     .then(resp => {
       state.nearbyPending = false;
-      if (state.mode === MODE_AGENCIES) return;
+      if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
       const more = resp.rows || [];
       if (!more.length) {
         if (resp.more) {
@@ -1586,9 +1589,9 @@ function drawMap() {
     if (absolute > 0) render.fillRectangle(color, 15, y, 2, 12);
     if (absolute + 1 < data.total) render.fillRectangle(color, 15, y + 12, 2, 12);
     drawCircleMarker(color, 16, y + 5, marked);
-    render.drawText(data.rows[index], marked ? fontRow : fontSub, BLACK, 29, y + (marked ? 2 : 4));
+    render.drawText(data.rows[index], marked ? fontRow : fontSub, data.tracking && absolute < data.selected ? GRAY : BLACK, 29, y + (marked ? 2 : 4));
   }
-  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
+  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : !data.tracking && state.mapReq.a === "CT" && state.mapReq.t ? "Hold Sel: track train" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
 }
 
 function fetchMap(offset, targetTop) {
@@ -1597,7 +1600,7 @@ function fetchMap(offset, targetTop) {
   req.layer = 0;
   if (offset !== undefined) req.o = offset;
   const storageKey = "routeMap.v2";
-  const key = req.c ? JSON.stringify([req.a, req.c, req.l, req.dest, req.t, req.o,
+  const key = req.c && !req.track ? JSON.stringify([req.a, req.c, req.l, req.dest, req.t, req.o,
     new Date(req.scheduledAt || req.at).getHours() < 12 ? 0 : 1]) : "";
   state.mapPending = true;
   state.mapStatus = "";
@@ -1609,18 +1612,19 @@ function fetchMap(offset, targetTop) {
       state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - saved.data.start);
     }
   } catch (e) {}
-  if (!req.c && state.mapData) drawHeaderBusy(state.mapData.title);
+  if ((!req.c || req.geo) && state.mapData) drawHeaderBusy(state.mapData.title);
   else draw();
   function failed() {
     if (state.mapReq !== req) return;
     state.mapPending = false;
     if (!req.c) state.mapData = null;
-    state.mapStatus = state.mapSaved ? "" : "Map unavailable";
+    state.mapStatus = req.track ? "Tracking unavailable" : state.mapSaved ? "" : "Map unavailable";
     draw();
   }
   function received(resp) {
     if (state.mapReq !== req) return;
     state.mapSaved = false;
+    if (!resp.next && resp.tracking && resp.lastGps !== undefined) req.lastGps = resp.lastGps;
     if (resp.tile) {
       const bytes = Uint8Array.fromBase64(resp.plane);
       resp.plane = null;
@@ -1641,8 +1645,16 @@ function fetchMap(offset, targetTop) {
       }
     } else {
       state.mapData = resp;
-      try { localStorage.setItem(storageKey, JSON.stringify({ key: key, data: resp })); } catch (e) {}
+      if (!resp.tracking) {
+        try { localStorage.setItem(storageKey, JSON.stringify({ key: key, data: resp })); } catch (e) {}
+      }
     }
+    if (resp.alert) {
+      req.alert = resp.alert;
+      if (resp.alert === 1) Vibes.shortPulse();
+      else Vibes.doublePulse();
+    }
+    if (resp.done && !req.pick) stopRefreshTimer();
     state.mapPending = false;
     state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - resp.start);
     draw();
@@ -1691,11 +1703,43 @@ function openMap() {
   fetchMap();
 }
 
+function refreshJourney() {
+  if (state.mode !== MODE_MAP || !state.mapReq || !state.mapReq.track || state.mapPending || state.mapReq.pick) return;
+  state.mapReq.o = undefined;
+  fetchMap();
+}
+
+function toggleJourney() {
+  const req = state.mapReq;
+  if (state.mode !== MODE_MAP || !req || req.a !== "CT" || !req.c || !req.t || state.mapPending) return;
+  stopRefreshTimer();
+  req.track = req.track ? 0 : 1;
+  state.mapPixels = state.mapBitmap = null;
+  req.geo = req.pick = 0;
+  req.d = req.alert = undefined;
+  req.o = undefined;
+  req.lastGps = undefined;
+  state.mapData = null;
+  fetchMap();
+  if (req.track) state.refreshTimer = Timer.repeat(refreshJourney, 30000);
+}
+
 function closeMap() {
   stopRefreshTimer();
   if (state.selTimer) { Timer.clear(state.selTimer); state.selTimer = null; }
   if (state.downTimer) { Timer.clear(state.downTimer); state.downTimer = null; }
   const req = state.mapReq;
+  if (req && req.track && (req.geo || req.pick)) {
+    if (state.mapPending) { state.refreshTimer = Timer.repeat(refreshJourney, 30000); return; }
+    req.geo = req.pick ? req.geo : 0;
+    req.pick = 0;
+    state.mapData = null;
+    if (!req.geo) { state.mapBitmap = null; state.mapPixels = null; }
+    state.mapPending = false;
+    fetchMap();
+    state.refreshTimer = Timer.repeat(refreshJourney, 30000);
+    return;
+  }
   if (req && !req.c && req.p) {
     state.mapReq = { cmd: "map", a: req.a, m: req.m, p: 0, pattern: req.pattern, selected: req.selected };
     state.mapPending = false;
@@ -1738,6 +1782,20 @@ function mapButton(type) {
   if (!data) { if (type === "select") fetchMap(); return; }
   if (state.mapPending) return;
   const req = state.mapReq;
+  if (req.track && req.pick) {
+    if (type === "select") { req.d = req.pick - 1; req.pick = req.alert = 0; }
+    else req.pick = Math.max(1, Math.min(data.total, req.pick + (type === "up" ? -1 : 1)));
+    fetchMap();
+    return;
+  }
+  if (req.track && type === "select") {
+    req.geo = req.geo ? 0 : 1;
+    state.mapData = null;
+    if (!req.geo) { state.mapBitmap = null; state.mapPixels = null; }
+    fetchMap();
+    return;
+  }
+  if (req.track && req.geo) return;
   if (data.tile) {
     let page = data.page;
     if (!page && type === "select") page = data.zoom;
@@ -1753,6 +1811,7 @@ function mapButton(type) {
   }
   if (type === "select") {
     stopRefreshTimer();
+    if (state.mapRouteReq) state.mapRouteReq.track = 0;
     const route = state.mapRouteReq;
     state.mapReq = { cmd: "map", a: data.a, m: route.c, pattern: data.pattern, selected: data.selected };
     state.mapSaved = false;
@@ -1935,7 +1994,22 @@ new Button({
         exitApp();
       }
     } else if (state.mode === MODE_MAP) {
-      if (type !== "back") mapButton(type);
+      if (type === "select" && state.mapReq && state.mapReq.a === "CT" && state.mapReq.c && state.mapReq.t) {
+        if (!state.selTimer && !state.mapPending) state.selTimer = Timer.set(() => {
+          state.selTimer = null;
+          toggleJourney();
+        }, LONGPRESS_MS);
+      } else if (type === "down" && state.mapReq && state.mapReq.track && !state.mapReq.pick) {
+        if (!state.downTimer && !state.mapPending && state.mapData) state.downTimer = Timer.set(() => {
+          state.downTimer = null;
+          const req = state.mapReq;
+          req.pick = (req.d === undefined ? state.mapData.selected : req.d) + 1;
+          state.mapData = null;
+          state.mapBitmap = null;
+          state.mapPixels = null;
+          fetchMap();
+        }, LONGPRESS_MS);
+      } else if (type !== "back") mapButton(type);
     } else if (state.mode === MODE_AGENCIES) {
       if (type === "select" && !state.agencyPending && Date.now() >= state.agencyOkAt) {
         if (!state.selTimer) state.selTimer = Timer.set(() => {
@@ -2004,6 +2078,7 @@ new Button({
 function refreshCurrent() {
   if (state.mode === MODE_ARRIVALS) fetchArrivals();
   else if (state.mode === MODE_AGENCIES) fetchAgencies();
+  else if (state.mode === MODE_MAP) refreshJourney();
   else if (state.mode === MODE_LIST) fetchNearby(false);
 }
 
@@ -2032,7 +2107,7 @@ protocol.onSettingsChanged = () => {
 // bottom of my favorites." A reconnect is not worth destroying the list the
 // user built; they still have pull-to-refresh (Up-at-top) if they want it.
 watch.addEventListener("connected", () => {
-  if (state.mode === MODE_ARRIVALS || state.mode === MODE_AGENCIES) refreshCurrent();
+  if (state.mode === MODE_ARRIVALS || state.mode === MODE_AGENCIES || state.mode === MODE_MAP) refreshCurrent();
   else if (state.rows.length && !state.paginated) refreshCurrent();
 });
 

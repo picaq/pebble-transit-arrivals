@@ -403,6 +403,49 @@ function locate(cb) {
   }, live);
 }
 
+var journeyFix = null;
+var journeyFrameTime = 0;
+var journeyLivePending = false;
+var journeyLiveAt = 0;
+
+function locateJourney(req, cb) {
+  if (req.o !== undefined) return cb(journeyFix);
+  navigator.geolocation.getCurrentPosition(function (pos) {
+    journeyFix = {
+      lat: pos.coords.latitude, lon: pos.coords.longitude,
+      accuracy: pos.coords.accuracy, ts: pos.timestamp || Date.now()
+    };
+    cb(journeyFix);
+  }, function () {
+    journeyFix = null;
+    cb(null);
+  }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 6500 });
+}
+
+function respondJourney(req, settings, fix) {
+  var map;
+  try {
+    if (!req.layer) journeyFrameTime = Date.now();
+    map = require("./transitJourney").getJourney(req, fix, journeyFrameTime);
+    if (!map) throw new Error("Train tracking unavailable");
+  } catch (err) {
+    return respond(req.id, { type: "error", message: err.message });
+  }
+  var nextCode = map.nextCode;
+  var nextWhen = map.nextWhen;
+  delete map.progress;
+  delete map.nextCode;
+  delete map.nextWhen;
+  respond(req.id, map);
+  if (!nextCode || map.done || nextWhen > Date.now() + 30 * 60000 || !settings.apiKey || journeyLivePending ||
+      Date.now() - journeyLiveAt < 120000) return;
+  journeyLivePending = true;
+  journeyLiveAt = Date.now();
+  transit.getArrivals("CT", nextCode, settings.apiKey, 10, function () {
+    journeyLivePending = false;
+  }, settings.agencies);
+}
+
 /* -------------------------------------------------- the pinned stop and
                                                         the launcher line */
 
@@ -1189,6 +1232,10 @@ function agencyOptions(settings) {
 function handleRequest(req) {
   var settings = loadSettings();
   if (req.cmd === "map") {
+    if (req.track && req.a === "CT" && req.c && req.t) {
+      if (req.layer) return respondJourney(req, settings, journeyFix);
+      return locateJourney(req, function (fix) { respondJourney(req, settings, fix); });
+    }
     function mapReply() {
       var maps = require("./transitMap");
       maps.getMap(req, settings.apiKey, function (err, map) {
