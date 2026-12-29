@@ -13,6 +13,16 @@ catalogs every such value with its code location and the constraint that
 applies to changing it. If your change alters one of those values, update
 `design.md` in the same commit.
 
+## Delegation and token efficiency
+
+Delegate routine, separable mechanical work to GPT-6 Luna (`gpt-6-luna`)
+with high reasoning effort, or xhigh when the task needs more care, when
+the expected total cost of delegation plus review is lower than doing the
+work directly. Give the delegate a bounded task and the relevant context.
+The primary agent remains responsible for checking the resulting changes,
+running appropriate verification, and correcting any issues before delivery.
+Handle tiny tasks directly when delegation overhead would exceed the savings.
+
 ## 1. The two JavaScript worlds (never confuse them)
 
 | Directory | Runs on | Engine | Module system | Has network? | Has localStorage? |
