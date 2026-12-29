@@ -1,3 +1,4 @@
+var mapTile = require("./mapTile");
 var maps = require("./transitMapData");
 var schedule = require("./transitSchedule");
 var transit511 = require("./transit511");
@@ -124,7 +125,9 @@ function staticRoute(agency, code, req) {
   var names = best.codes.map(function (id) { return data.names[id] || id; });
   var title = req.l + (best.pattern[1] ? " · " + best.pattern[1] : "");
   if (best.exact) title = req.t + " · " + best.pattern[0];
-  return routePage(title, agency, names, best.index, req.o, best.pattern[2]);
+  var page = routePage(title, agency, names, best.index, req.o, best.pattern[2]);
+  if (best.pattern[5]) page.pattern = data.patterns.indexOf(best.pattern);
+  return page;
 }
 
 function shuttleRoute(agency, req) {
@@ -191,9 +194,16 @@ function railMap(req) {
   var evening = hour >= 21 || hour < 4;
   var pages = bart ? require("./bartMapData")[evening ? 1 : 0] : require("./caltrainMapData");
   var station = String(req.m || "").replace(/-[NS]$/, "");
+  var focus = station || require("./railMapLocation").findNearestStation(req.a, req.lat, req.lon);
   var zoom = bart ? pages.findIndex(function (tile) { return tile[0] === "San Francisco"; }) : 1;
+  var bestDistance = Infinity;
   for (var i = 1; i < pages.length; i++) {
-    if (pages[i][2][station]) { zoom = i; break; }
+    var marker = pages[i][2][focus];
+    if (!marker) continue;
+    if (station) { zoom = i; break; }
+    var dx = marker[0] - 96, dy = marker[1] - 80;
+    var distance = dx * dx + dy * dy;
+    if (distance < bestDistance) { zoom = i; bestDistance = distance; }
   }
   var page = req.p === undefined ? zoom : Math.max(0, Math.min(pages.length - 1, Math.floor(Number(req.p) || 0)));
   var tile = pages[page];
@@ -215,17 +225,23 @@ function getMap(req, apiKey, cb) {
   var agency = String(req.a || "");
   if (!req.c) {
     if (agency === "BA" || agency === "CT") return cb(null, railMap(req));
-    if (maps[agency]) return cb(null, { type: "map", a: agency, title: agency + " network", grid: maps[agency].raster });
+    if (req.m && (agency === "SF" || agency === "SM" || agency === "AC")) {
+      var data = maps[agency];
+      var pattern = data.patterns[req.pattern];
+      if (!pattern || !pattern[5]) return cb(new Error("Line map unavailable"));
+      return cb(null, mapTile.line(req, pattern, data.names, req.selected));
+    }
+    if (maps[agency]) return cb(null, mapTile.network(req, agency + " network", maps[agency].raster));
     if (schedule.data.commute[agency]) {
       var paths = shuttleRuns(agency).map(function (run) {
         return run.calls.map(function (call) { return [call.stop[2], call.stop[3]]; });
       });
-      return cb(null, { type: "map", a: agency, title: agency + " network", grid: rasterPaths(paths) });
+      return cb(null, mapTile.network(req, agency + " network", rasterPaths(paths)));
     }
     return transit511.fetchMapStops(agency, apiKey, function (err, stops) {
       if (err) return cb(err);
       var grid = rasterPaths(stops.map(function (s) { return [[s[2], s[3]]]; }));
-      cb(null, { type: "map", a: agency, title: agency + " stop locations", grid: grid });
+      cb(null, mapTile.network(req, agency + " stop locations", grid));
     });
   }
   if ((agency === "HCC" || agency === "FCC") && req.l === "251") {
@@ -265,4 +281,42 @@ function getMap(req, apiKey, cb) {
   });
 }
 
-module.exports = { getMap: getMap };
+var preloadTimer;
+function preload(req, map) {
+  if (preloadTimer) clearTimeout(preloadTimer);
+  if (!maps[map.a] || map.a === "BA" || map.a === "CT" || map.next) return;
+  var pages;
+  if (!map.tile) {
+    if (map.pattern === undefined) return;
+    pages = [0];
+  } else if (!map.page) {
+    pages = [map.zoom];
+  } else {
+    var last = map.pages - 1;
+    if (req.pattern !== undefined) {
+      pages = [];
+      if (map.page < last) pages.push(map.page + 1);
+      if (map.page > 1) pages.push(map.page - 1);
+      if (!pages.length) return;
+    } else {
+      pages = [map.page === last ? 1 : map.page + 1, map.page === 1 ? last : map.page - 1];
+    }
+  }
+  var target = {
+    a: map.a, m: req.m || req.c,
+    pattern: map.tile ? req.pattern : map.pattern,
+    selected: map.tile ? req.selected : map.selected
+  };
+  function prepare() {
+    target.p = pages.shift();
+    try {
+      getMap(target, "", function () {});
+    } catch (error) {
+      console.log("Map preload failed: " + error.message);
+    }
+    if (pages.length) preloadTimer = setTimeout(prepare, 0);
+  }
+  preloadTimer = setTimeout(prepare, 0);
+}
+
+module.exports = { getMap: getMap, preload: preload };

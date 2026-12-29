@@ -537,6 +537,15 @@ response rendered successfully: native free 3888 B, chunk usage 10700/32768,
 and slot usage 29728/38896. The combined changes are verified for that
 startup path; the individual cause of the original crash remains unisolated.
 
+### Shared bitmap for network and line maps
+
+Moving the legacy grid conversion to the phone and reusing the rail tile
+renderer reduced the map archive from 39,790 to 38,731 bytes. A separate 39,113-byte diagnostic with a 5 KiB stack, 38 KiB slots and
+32 KiB chunks loaded rows, opened the 251 diagram, overview and overlapping
+zoom pages, then returned to the diagram. The earlier 4.5 KiB stack test
+reached 4,592 of 4,608 bytes on relaunch. Keep that margin in mind before
+reducing the stack again.
+
 ### BART color map slot exhaustion (2026-12-28)
 
 The first eight-color BART implementation received a 2721 B overview and

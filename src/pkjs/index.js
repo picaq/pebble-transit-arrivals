@@ -1189,9 +1189,30 @@ function agencyOptions(settings) {
 function handleRequest(req) {
   var settings = loadSettings();
   if (req.cmd === "map") {
-    return require("./transitMap").getMap(req, settings.apiKey, function (err, map) {
-      respond(req.id, err ? { type: "error", message: err.message } : map);
-    });
+    function mapReply() {
+      var maps = require("./transitMap");
+      maps.getMap(req, settings.apiKey, function (err, map) {
+        respond(req.id, err ? { type: "error", message: err.message } : map);
+        if (!err) maps.preload(req, map);
+      });
+    }
+    if (!req.c && !req.m && (req.a === "BA" || req.a === "CT") &&
+        !req.layer && (req.p === undefined || req.p === 0)) {
+      var fix = loadFix();
+      if (fix && Date.now() - fix.ts <= 120000) {
+        req.lat = fix.lat;
+        req.lon = fix.lon;
+        return mapReply();
+      }
+      return locate(function (lat, lon, age) {
+        if (lat !== null && age <= 15) {
+          req.lat = lat;
+          req.lon = lon;
+        }
+        mapReply();
+      });
+    }
+    return mapReply();
   }
   if (req.cmd === "agencies") {
     if (req.a !== undefined) {

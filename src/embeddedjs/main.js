@@ -5,7 +5,7 @@
  *   LIST     — favorites (★) followed by nearby stops, scroll with Up/Down,
  *              Select opens arrivals for the highlighted stop.
  *   ARRIVALS — live predictions for one stop, auto-refreshes every 60 s.
- *              Select toggles ★ favorite. Back returns to the list.
+ *              Hold Up toggles ★ favorite; Select opens the route map. Back returns to the list.
  *              Holding Down reveals a route cursor (the other routes dim).
  *              Holding Back, or tapping it twice, PINS the stop and leaves:
  *              the times keep counting down on the launcher afterwards, and
@@ -217,13 +217,6 @@ const ARR_STEP = 4;     // arrivals added per "load more" (6 → 10)
 // parse-and-rebuild cycles a second and crashed the heap (playbook §B,
 // seventh recurrence). A cooldown is required alongside every guard.
 const REFRESH_COOLDOWN_MS = 3000;
-// How long after showing a stale list to run the fresh revalidation. It used
-// to fire the instant the stale reply landed — which put a third full parse
-// into the busiest second of the app's life (boot: stale parse + the user
-// already opening a stop), beside data it had no room next to (playbook §B,
-// eleventh recurrence). Deferred, it runs through the frame-hold refresh
-// path instead, and only when the list screen is idle.
-const REVALIDATE_DELAY_MS = 5000;
 // How long an arrivals refresh may be in flight before the screen falls back to
 // the offline countdown (last-known minutes, ticking) instead of waiting out the
 // 15 s REQUEST_TIMEOUT_MS. Link-state-agnostic: it just bounds the wait, so a
@@ -278,8 +271,8 @@ const TRAIN_LABEL_GAP = render.getTextWidth(" ", fontLine);
 const HEADER_PAD = 6;
 const HEADER_BUSY_W = render.getTextWidth("…", fontHeader) + 4;
 const HEADER_TEXT_W = render.width - 2 * HEADER_PAD - HEADER_BUSY_W;
-const HINT_IS_FAV = "★ hold Select to unfavorite";
-const HINT_NOT_FAV = "Select to ★ favorite";
+const HINT_IS_FAV = "★ hold Up to unfavorite";
+const HINT_NOT_FAV = "Hold Up to ★ favorite";
 // Footer while the arrivals shown are last-known (a refresh could not reach the
 // network) — the minutes keep counting down offline (tickArrivals), and this
 // tells the rider they are estimated and how stale. The age is appended per
@@ -323,7 +316,7 @@ const LONGPRESS_MS = 500;
 // moved to Select, which fights nothing, and leaving-while-pinned moved to a
 // two-button chord that cannot be confused with either.
 // Footer while a route cursor is showing, telling you what leaving will do.
-const HINT_SELECTED = "Select to pin this route";
+const HINT_SELECTED = "Sel: map · hold: pin";
 // Shown once Select has committed the route: choosing is over, so the hint
 // turns to how to leave while keeping it.
 const HINT_PINNED = "Pinned · Up+Back to exit";
@@ -370,8 +363,6 @@ const state = {
   mapTop: 0,
   mapTapAt: 0,
   mapTapDir: "",
-  mapZoom: 1,
-  mapPan: 0,
   mapStatus: "",
   mapSaved: false,
   agencyRows: [],
@@ -404,6 +395,7 @@ const state = {
                               // OFFLINE_FALLBACK_MS to show the offline countdown
                               // without waiting out the 15 s request timeout
   arrTop: 0,                   // first visible arrival (scroll window)
+  selTrain: "",
   selLine: "",                // the route the cursor is on, "" = no cursor. This,
                               // not arrSel, is what draw() compares against: the
                               // cursor picks a ROUTE, and a route arrives more
@@ -467,7 +459,6 @@ const state = {
                               // reload (setRowsFromResponse re-baselines page-0)
   favPending: false,          // in-flight guard for the favorite toggle
   refrOkAt: 0,                // manual-refresh cooldown deadline (Date.now() ms)
-  revalTimer: null,           // deferred stale-list revalidation (scheduleRevalidate)
   selTimer: null,             // armed while Select is held on a ★ stop; fires the unfavorite
   downTimer: null,            // armed while Down is held on the arrivals screen;
                               // fires the route-cursor reveal at LONGPRESS_MS
@@ -823,7 +814,7 @@ function draw(fullMap) {
         // means the row you care about is still rendered the way you were
         // already reading it — a selection bar would recolor it instead.
         // Three comparisons against constants; allocates nothing.
-        const off = state.selLine !== "" && a.line !== state.selLine;
+        const off = state.selLine !== "" && (state.selTrain && !state.selLocked ? a.t !== state.selTrain : a.line !== state.selLine);
         const minFg = a.s
           ? (off ? SUB_GRAY_DIM : GRAY)
           : (off ? BLACK_DIM : BLACK);
@@ -1029,6 +1020,13 @@ function tickArrivals() {
     // 60 s refresh fills, but avoid drawing a blank body meanwhile.
     state.arrivalsStatus = state.offline ? "No live data" : "No arrivals";
   }
+  if (state.selTrain && !state.selLocked) {
+    let index = -1;
+    for (let i = 0; i < state.arrivals.length; i++) {
+      if (state.arrivals[i].t === state.selTrain) { index = i; break; }
+    }
+    setArrSel(index);
+  }
   if (state.offline) buildOfflineText(now);
 }
 
@@ -1045,10 +1043,7 @@ function buildOfflineText(now) {
 // and answers with a display-ready rows list. In-flight guard: pull-to-
 // refresh (Up at the top of the list) must be a no-op while a request is
 // out — stacked cycles pin live memory (playbook §B).
-// fresh: bypass the phone's instant stale reply (the revalidation follow-up).
-// The phone answers a plain request instantly from its cached list (stale:1);
-// we show it, then fire one fresh:1 follow-up here to replace it with live
-// data.
+// A fresh request bypasses the phone rows cache.
 // With rows on screen, the ONLY visible change until the response lands is
 // the header "…" indicator — the rows stay LIVE and the list keeps
 // scrolling/selecting normally (blocking input for the round trip was bad
@@ -1068,8 +1063,7 @@ function fetchNearby(fresh) {
     .then(resp => {
       state.nearbyPending = false;
       state.listRefreshing = false;
-      if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
-      const isStale = !!resp.stale;
+      if (state.mode === MODE_AGENCIES) return;
       // resp.fix: the phone could not get a live position and ranked these
       // stops from a remembered one, N minutes old. Say so rather than let a
       // list built from where you were an hour ago read as where you are.
@@ -1084,12 +1078,6 @@ function fetchNearby(fresh) {
       // headroom is at its tightest, and stringifying the list is itself a
       // ~700 B allocation. One tick lets the parse temporaries go first.
       if (state.rows.length) Timer.set(() => saveRows(state.rows), 0);
-      // Revalidate the instant list — DEFERRED, not immediately: the fresh
-      // response used to land ~1 s after boot and parse beside the stale
-      // rows (and the arrivals of whatever stop the user had already
-      // opened), with the chunk pool still ungrown — captured twice at
-      // 172-340 B free (playbook §B, eleventh recurrence).
-      if (isStale) scheduleRevalidate();
     })
     .catch(err => {
       state.nearbyPending = false;
@@ -1135,28 +1123,8 @@ protocol.onBeforeParse = (raw) => {
   }
 };
 
-// Fresh reload of the list (pull-to-refresh and the deferred stale
-// revalidation). The rows stay live and interactive while the request is
-// out — fetchNearby stamps the "…" indicator and arms the last-moment
-// release above. Callers ensure !nearbyPending.
 function refreshList() {
-  if (state.revalTimer) { // any fresh fetch satisfies a pending revalidation
-    Timer.clear(state.revalTimer);
-    state.revalTimer = null;
-  }
   fetchNearby(true);
-}
-
-// Deferred stale-list revalidation (see REVALIDATE_DELAY_MS): waits until the
-// LIST screen is idle, retrying while the user is elsewhere — so the fresh
-// parse lands beside a released list, never beside arrivals or boot churn.
-function scheduleRevalidate() {
-  if (state.revalTimer) Timer.clear(state.revalTimer);
-  state.revalTimer = Timer.set(() => {
-    state.revalTimer = null;
-    if (state.mode === MODE_LIST && !state.nearbyPending) refreshList();
-    else scheduleRevalidate(); // busy or on another screen — try again later
-  }, REVALIDATE_DELAY_MS);
 }
 
 // "Load more stops": append farther rows while keeping the retained list
@@ -1172,7 +1140,7 @@ function fetchMore() {
   protocol.moreStops(state.moreOff, state.morePage)
     .then(resp => {
       state.nearbyPending = false;
-      if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
+      if (state.mode === MODE_AGENCIES) return;
       const more = resp.rows || [];
       if (!more.length) {
         if (resp.more) {
@@ -1337,7 +1305,7 @@ function fetchArrivals() {
       if (state.selLine) {
         let at = -1;
         for (let i = 0; i < state.arrivals.length; i++) {
-          if (state.arrivals[i].line === state.selLine) { at = i; break; }
+          if (state.selTrain && !state.selLocked ? state.arrivals[i].t === state.selTrain : state.arrivals[i].line === state.selLine) { at = i; break; }
         }
         setArrSel(at);
       }
@@ -1389,8 +1357,6 @@ function stopRefreshTimer() {
 // Set the current stop's favorite state on the phone (which owns the list).
 // We send the state we WANT, not a flip — see protocol.setFav. In-flight
 // guard so repeated triggers can't stack request cycles (playbook §B).
-// Callers decide the gesture: tap to favorite, long-press to unfavorite
-// (see the button handler).
 function toggleFav() {
   if (!state.stop || state.favPending) return;
   state.favPending = true;
@@ -1408,7 +1374,7 @@ function toggleFav() {
     .catch(() => { state.favPending = false; });
 }
 
-// Pin the route under the cursor. Select does this, and it does NOT leave the
+// Pin the route under the cursor. Holding Select does this, and it does NOT leave the
 // app: pinning and leaving are now separate acts (Up+Back leaves), because
 // every attempt to fold them into one Back gesture lost to the firmware.
 //
@@ -1454,11 +1420,13 @@ function setArrSel(i) {
   if (i < 0 || !state.arrivals.length) {
     state.arrSel = -1;
     state.selLine = "";
+    state.selTrain = "";
     state.selLocked = false;
     return;
   }
   state.arrSel = i;
   state.selLine = state.arrivals[i].line;
+  state.selTrain = state.stop && state.stop.agency === "CT" ? state.arrivals[i].t || "" : "";
   if (state.arrSel < state.arrTop) state.arrTop = state.arrSel;
   else if (state.arrSel >= state.arrTop + VISIBLE_ARRIVALS) {
     state.arrTop = state.arrSel - VISIBLE_ARRIVALS + 1;
@@ -1494,7 +1462,7 @@ function moveArrSel(dir) {
   for (;;) {
     i += dir;
     if (i < 0 || i >= state.arrivals.length) return; // no further route that way
-    if (state.arrivals[i].line !== state.selLine) break;
+    if (state.stop.agency === "CT" || state.arrivals[i].line !== state.selLine) break;
   }
   setArrSel(i);
   draw();
@@ -1581,7 +1549,7 @@ function paintMapPlane(data, bytes) {
   const left = (render.width - MAP_TILE_W) >> 1;
   const top = HEADER_H + Math.max(0, (render.height - HEADER_H - 18 - MAP_TILE_H) >> 1);
   render.begin(0, HEADER_H, render.width, render.height - HEADER_H - 18);
-  render.drawMonochrome(state.mapBitmap, data.a === "CT" && data.color === 2 ? AGENCY_COLORS.CT : MAP_TILE_COLORS[data.color], undefined, left, top);
+  render.drawMonochrome(state.mapBitmap, data.color === 0 || (data.a === "CT" && data.color === 2) ? (AGENCY_COLORS[data.a] || BLACK) : MAP_TILE_COLORS[data.color], undefined, left, top);
   if (!data.next && data.marker) {
     const x = left + data.marker[0] - 5;
     const y = top + data.marker[1] - 5;
@@ -1602,21 +1570,13 @@ function drawMap() {
   }
   if (data.tile) {
     render.drawText(data.footer, fontSub, SUB_GRAY, 4, render.height - 18);
-    if (!data.page) {
+    if (!data.page && (data.a === "CT" || data.a === "BA")) {
       drawCircleMarker(BLACK, 76, render.height - 16, false);
       render.drawText("Transfer", fontSub, SUB_GRAY, 84, render.height - 18);
     }
     return;
   }
-  const color = data.grid ? (AGENCY_COLORS[data.a] || BLACK) :
-    (LINE_COLOR_CODES[state.mapReq.k] || LINE_COLORS[colorIndexForLine(state.mapReq.l || "")]);
-  if (data.grid) {
-    if (state.mapBitmap) render.drawMonochrome(state.mapBitmap, color, undefined,
-      (render.width - 128) >> 1, HEADER_H + 5);
-    render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : state.mapZoom === 1 ? "Sel: zoom" : "Up/Down · Back out"), fontSub,
-      SUB_GRAY, 4, render.height - 18);
-    return;
-  }
+  const color = LINE_COLOR_CODES[state.mapReq.k] || LINE_COLORS[colorIndexForLine(state.mapReq.l || "")];
   for (let i = 0; i < VISIBLE_MAP_ROWS; i++) {
     const index = state.mapTop + i;
     if (index >= data.rows.length) break;
@@ -1631,53 +1591,30 @@ function drawMap() {
   render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
 }
 
-function prepareMapBitmap() {
-  if (!state.mapPixels) {
-    state.mapPixels = new Uint8Array(2048);
-    state.mapBitmap = new Bitmap(128, 128, Bitmap.MonochromeAligned, state.mapPixels.buffer, 0);
-  }
-  const pixels = state.mapPixels;
-  pixels.fill(255);
-  const scale = 2 * state.mapZoom;
-  const x0 = state.mapZoom === 1 ? 0 : (state.mapPan % 2) * 32;
-  const y0 = state.mapZoom === 1 ? 0 : ((state.mapPan >> 1) % 2) * 32;
-  const grid = state.mapData.grid;
-  for (let y = 0; y < 128; y++) {
-    for (let x = 0; x < 128; x++) {
-      const bit = (y0 + Math.floor(y / scale)) * 64 + x0 + Math.floor(x / scale);
-      const ch = grid.charCodeAt(bit >> 2);
-      const nibble = ch > 57 ? ch - 87 : ch - 48;
-      if (nibble & (8 >> (bit & 3))) pixels[y * 16 + (x >> 3)] &= ~(1 << (x & 7));
-    }
-  }
-}
-
 function fetchMap(offset, targetTop) {
   if (state.mapPending || !state.mapReq) return;
   const req = state.mapReq;
-  if (!req.c && (req.a === "BA" || req.a === "CT")) {
-    req.layer = 0;
-    state.mapData = null;
-  }
+  req.layer = 0;
   if (offset !== undefined) req.o = offset;
-  const storageKey = "routeMap.v1";
+  const storageKey = "routeMap.v2";
   const key = req.c ? JSON.stringify([req.a, req.c, req.l, req.dest, req.t, req.o,
     new Date(req.scheduledAt || req.at).getHours() < 12 ? 0 : 1]) : "";
   state.mapPending = true;
   state.mapStatus = "";
   try {
-    const saved = req.c ? JSON.parse(localStorage.getItem(storageKey) || "null") : null;
+    const saved = key ? JSON.parse(localStorage.getItem(storageKey) || "null") : null;
     if (saved && saved.key === key) {
       state.mapData = saved.data;
       state.mapSaved = true;
       state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - saved.data.start);
     }
   } catch (e) {}
-  draw();
+  if (!req.c && state.mapData) drawHeaderBusy(state.mapData.title);
+  else draw();
   function failed() {
     if (state.mapReq !== req) return;
     state.mapPending = false;
-    if (state.mapData && state.mapData.tile) state.mapData = null;
+    if (!req.c) state.mapData = null;
     state.mapStatus = state.mapSaved ? "" : "Map unavailable";
     draw();
   }
@@ -1691,8 +1628,9 @@ function fetchMap(offset, targetTop) {
         state.mapPixels = new Uint8Array(MAP_TILE_W * MAP_TILE_H / 8);
         state.mapBitmap = new Bitmap(MAP_TILE_W, MAP_TILE_H, Bitmap.MonochromeAligned, state.mapPixels.buffer, 0);
       }
-      if (!state.mapData) {
+      if (!req.layer) {
         state.mapData = resp;
+        req.p = resp.page;
         draw(true);
       }
       paintMapPlane(resp, bytes);
@@ -1703,10 +1641,7 @@ function fetchMap(offset, targetTop) {
       }
     } else {
       state.mapData = resp;
-      if (resp.grid) prepareMapBitmap();
-      else {
-        try { localStorage.setItem(storageKey, JSON.stringify({ key: key, data: resp })); } catch (e) {}
-      }
+      try { localStorage.setItem(storageKey, JSON.stringify({ key: key, data: resp })); } catch (e) {}
     }
     state.mapPending = false;
     state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - resp.start);
@@ -1734,6 +1669,7 @@ function openMap() {
       req.t = arrival.t;
       req.at = arrival.whenMs;
       req.scheduledAt = arrival.q;
+      req.s = arrival.s;
       req.k = arrival.k;
     }
     stopRefreshTimer();
@@ -1749,8 +1685,6 @@ function openMap() {
   state.mapSaved = false;
   state.mapReq = req;
   state.mapRouteReq = req.c ? req : null;
-  state.mapZoom = 1;
-  state.mapPan = 0;
   state.mapTop = 0;
   state.mapTapAt = 0;
   state.mapTapDir = "";
@@ -1758,19 +1692,14 @@ function openMap() {
 }
 
 function closeMap() {
+  stopRefreshTimer();
+  if (state.selTimer) { Timer.clear(state.selTimer); state.selTimer = null; }
+  if (state.downTimer) { Timer.clear(state.downTimer); state.downTimer = null; }
   const req = state.mapReq;
-  const data = state.mapData;
-  if (req && (req.a === "BA" || req.a === "CT") && !req.c && req.p !== 0) {
-    state.mapReq = { cmd: "map", a: req.a, m: req.m, p: 0 };
-    state.mapData = null;
+  if (req && !req.c && req.p) {
+    state.mapReq = { cmd: "map", a: req.a, m: req.m, p: 0, pattern: req.pattern, selected: req.selected };
     state.mapPending = false;
     fetchMap();
-    return;
-  }
-  if (data && data.grid && state.mapZoom === 2) {
-    state.mapZoom = 1;
-    prepareMapBitmap();
-    draw();
     return;
   }
   if (req && !req.c && state.mapRouteReq) {
@@ -1808,31 +1737,25 @@ function mapButton(type) {
   const data = state.mapData;
   if (!data) { if (type === "select") fetchMap(); return; }
   if (state.mapPending) return;
+  const req = state.mapReq;
   if (data.tile) {
     let page = data.page;
     if (!page && type === "select") page = data.zoom;
     else if (page && type === "down") page = page % (data.pages - 1) + 1;
     else if (page && type === "up") page = page > 1 ? page - 1 : data.pages - 1;
+    if (state.mapReq.pattern !== undefined && data.page &&
+        ((type === "up" && data.page === 1) || (type === "down" && data.page === data.pages - 1))) return;
     if (page === data.page || Date.now() - state.mapTapAt < 350) return;
     state.mapTapAt = Date.now();
     state.mapReq.p = page;
-    state.mapData = null;
     fetchMap();
     return;
   }
-  if (data.grid) {
-    if (state.mapZoom === 1 && type === "select") state.mapZoom = 2;
-    else if (state.mapZoom === 2 && type === "up") state.mapPan = (state.mapPan + 3) % 4;
-    else if (state.mapZoom === 2 && type === "down") state.mapPan = (state.mapPan + 1) % 4;
-    else return;
-    prepareMapBitmap();
-    draw();
-  } else if (type === "select") {
-    state.mapReq = { cmd: "map", a: data.a, m: state.mapRouteReq && state.mapRouteReq.c };
-    state.mapData = null;
+  if (type === "select") {
+    stopRefreshTimer();
+    const route = state.mapRouteReq;
+    state.mapReq = { cmd: "map", a: data.a, m: route.c, pattern: data.pattern, selected: data.selected };
     state.mapSaved = false;
-    state.mapZoom = 1;
-    state.mapPan = 0;
     fetchMap();
   } else if (type === "up" || type === "down") {
     const now = Date.now();
@@ -1950,10 +1873,13 @@ new Button({
         Timer.clear(state.selTimer);
         state.selTimer = null;
         if (state.mode === MODE_AGENCIES && !state.chordFired) agencySelectTap();
+        else if (state.mode === MODE_MAP && !state.chordFired) mapButton("select");
+        else if (state.mode === MODE_ARRIVALS && !state.chordFired) openMap();
       }
       if (type === "down" && state.downTimer) {
         Timer.clear(state.downTimer);
         state.downTimer = null;
+        if (state.mode === MODE_MAP) mapButton("down");
       }
       // Swallow the releases belonging to an exit chord, so letting go of Back
       // after Up+Back does not also "go back".
@@ -1977,7 +1903,7 @@ new Button({
     // gesture that is not a hold at all.
     if (type === "back") state.backHeld = true;
     if (type === "up") state.upHeld = true;
-    if (state.backHeld && state.upHeld) {
+    if (state.mode !== MODE_MAP && state.backHeld && state.upHeld) {
       state.chordFired = true;
       if (state.upTimer) { Timer.clear(state.upTimer); state.upTimer = null; }
       watch.exit();
@@ -2026,25 +1952,13 @@ new Button({
         draw();
       }
     } else {
-      if (type === "select" && state.selLine) {
-        // Cursor showing: Select PINS that route. Favoriting keeps Select only
-        // when there is no cursor, so the two never compete for one press.
-        pinRoute();
-      } else if (type === "select" && state.stop && !state.favPending) {
-        // Tap favorites; unfavoriting needs a ≥LONGPRESS_MS hold so a stray
-        // tap can't silently unstar a stop. The timer fires mid-hold; the
-        // mode/fav re-checks make it a no-op if the screen or state changed
-        // under it, and releasing early cancels it (release handler above).
-        if (state.stop.fav) {
-          state.selTimer = Timer.set(() => {
+      if (type === "select") {
+        if (state.selLine) {
+          if (!state.selTimer) state.selTimer = Timer.set(() => {
             state.selTimer = null;
-            if (state.mode === MODE_ARRIVALS && state.stop && state.stop.fav) {
-              toggleFav();
-            }
+            if (state.mode === MODE_ARRIVALS && state.selLine) pinRoute();
           }, LONGPRESS_MS);
-        } else {
-          toggleFav();
-        }
+        } else openMap();
       } else if (type === "back") {
         // Nothing on press — Back resolves on RELEASE (see the top of
         // this handler), which is what leaves room for Up to join it and
@@ -2052,7 +1966,7 @@ new Button({
       } else if (type === "up") {
         if (!state.upTimer) state.upTimer = Timer.set(() => {
           state.upTimer = null;
-          if (state.mode === MODE_ARRIVALS && !state.chordFired) openMap();
+          if (state.mode === MODE_ARRIVALS && !state.chordFired) toggleFav();
         }, LONGPRESS_MS);
       } else if (type === "down") {
         if (state.arrSel >= 0 && !state.selLocked) {
@@ -2065,8 +1979,7 @@ new Button({
           fetchArrivals();
         }
         // HOLDING Down reveals the route cursor. Armed after the tap action
-        // above rather than instead of it, the same way Select's unfavorite
-        // is: a hold therefore scrolls a row and then reveals the cursor,
+        // above rather than instead of it, so a hold scrolls a row and then reveals the cursor,
         // which lands it on a row you have just looked at. The screen is a
         // readout by default — a cursor nobody asked for implies a choice
         // that isn't there.

@@ -58,6 +58,40 @@ def raster(paths):
                    for row in pixels for x in range(0, SIZE, 4))
 
 
+def simplify(points):
+    if len(points) < 3:
+        return points
+    a, b = points[0], points[-1]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = dx * dx + dy * dy
+    farthest, split = 0.00006, None
+    for i, (x, y) in enumerate(points[1:-1], 1):
+        t = ((x - a[0]) * dx + (y - a[1]) * dy) / length if length else 0
+        t = max(0, min(1, t))
+        distance = math.hypot(x - a[0] - t * dx, y - a[1] - t * dy)
+        if distance > farthest:
+            farthest, split = distance, i
+    if split is None:
+        return [a, b]
+    return simplify(points[:split + 1])[:-1] + simplify(points[split:])
+
+
+def pack_points(points):
+    previous = [0, 0]
+    result = []
+    for point in points:
+        for axis, value in enumerate(point):
+            current = round(value * 100000)
+            delta = current - previous[axis]
+            previous[axis] = current
+            number = (delta << 1) ^ (delta >> 31)
+            while number >= 32:
+                result.append(chr(95 + (number & 31)))
+                number >>= 5
+            result.append(chr(63 + number))
+    return "".join(result)
+
+
 def build(agency, filename):
     with zipfile.ZipFile(filename) as feed:
         stops = {s["stop_id"]: s for s in records(feed, "stops.txt")}
@@ -73,6 +107,8 @@ def build(agency, filename):
         patterns = Counter()
         train_keys = {}
         used_shapes = set()
+        pattern_shapes = defaultdict(Counter)
+        coordinates = {}
         for tid, times in by_trip.items():
             t = trips.get(tid)
             if not t or t["route_id"] not in routes:
@@ -90,6 +126,7 @@ def build(agency, filename):
                 code = (stop.get("parent_station") or sid) if agency == "BA" else (stop.get("stop_code") or sid)
                 if not codes or code != codes[-1]:
                     codes.append(code)
+                coordinates[code] = (float(stop["stop_lat"]), float(stop["stop_lon"]))
                 names[code] = (stops.get(code, stop).get("stop_name") or stop["stop_name"])
             if len(codes) < 2:
                 continue
@@ -98,6 +135,7 @@ def build(agency, filename):
             if agency == "CT":
                 train_keys[t.get("trip_short_name") or tid] = key
             if t.get("shape_id"):
+                pattern_shapes[key][t["shape_id"]] += 1
                 used_shapes.add(t["shape_id"])
         paths = defaultdict(list)
         if "shapes.txt" in feed.namelist():
@@ -113,7 +151,14 @@ def build(agency, filename):
         for key, count in patterns.most_common():
             line, direction, dest, codes = key
             index[key] = len(rows)
-            rows.append([line, direction, dest, count, ",".join(codes)])
+            row = [line, direction, dest, count, ",".join(codes)]
+            if agency in ("SF", "SM", "AC"):
+                choices = pattern_shapes[key].most_common()
+                shape = paths[choices[0][0]] if choices else []
+                points = [(lat, lon) for _, lat, lon in sorted(shape)]
+                locations = [coordinates[code] for code in codes]
+                row.extend([pack_points(simplify(points or locations)), pack_points(locations)])
+            rows.append(row)
         info = records(feed, "feed_info.txt")
         return {"version": info[0].get("feed_version", "") if info else "", "raster": raster(geometry), "names": names, "patterns": rows, "trains": {n:index[k] for n,k in train_keys.items()}}
 
