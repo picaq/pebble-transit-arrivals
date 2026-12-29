@@ -403,6 +403,94 @@ function locate(cb) {
   }, live);
 }
 
+var journeyFix = null;
+var journeyFrameTime = 0;
+var journeyFrame = null;
+var journeyLivePending = false;
+var journeyLiveAt = 0;
+
+function journeyFrameKey(req) {
+  var values = {};
+  Object.keys(req).forEach(function (key) {
+    if (key !== "id" && key !== "layer") values[key] = req[key];
+  });
+  return JSON.stringify(values);
+}
+
+function journeyFramePackets(req, fix) {
+  var key = journeyFrameKey(req);
+  var base = {};
+  Object.keys(req).forEach(function (name) {
+    if (name !== "id" && name !== "layer") base[name] = req[name];
+  });
+  var packets = [];
+  var layer = 0;
+  for (;;) {
+    if (layer) base.layer = layer;
+    else delete base.layer;
+    var map = require("./transitJourney").getJourney(base, fix, journeyFrameTime);
+    packets.push(map);
+    if (!map.tile || !map.next) break;
+    layer = map.next;
+  }
+  journeyFrame = { key: key, packets: packets };
+  return packets;
+}
+
+function locateJourney(req, cb) {
+  if (req.o !== undefined) return cb(journeyFix);
+  navigator.geolocation.getCurrentPosition(function (pos) {
+    journeyFix = {
+      lat: pos.coords.latitude, lon: pos.coords.longitude,
+      accuracy: pos.coords.accuracy, ts: pos.timestamp || Date.now()
+    };
+    cb(journeyFix);
+  }, function () {
+    journeyFix = null;
+    cb(null);
+  }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 6500 });
+}
+
+function respondJourney(req, settings, fix) {
+  var map;
+  try {
+    if (!req.layer) {
+      journeyFrameTime = Date.now();
+      var packets = journeyFramePackets(req, fix);
+      map = packets[0];
+    } else {
+      var key = journeyFrameKey(req);
+      var index = Number(req.layer) - 1;
+      if (!journeyFrame || journeyFrame.key !== key || !journeyFrame.packets[index]) {
+        return respond(req.id, { type: "error", message: "Map frame expired" });
+      }
+      map = journeyFrame.packets[index];
+    }
+    if (!map) throw new Error("Train tracking unavailable");
+  } catch (err) {
+    return respond(req.id, { type: "error", message: err.message });
+  }
+  if (req.layer) {
+    delete map.progress;
+    delete map.nextCode;
+    delete map.nextWhen;
+    return respond(req.id, map);
+  }
+  var nextCode = map.nextCode;
+  var nextWhen = map.nextWhen;
+  delete map.progress;
+  delete map.nextCode;
+  delete map.nextWhen;
+  respond(req.id, map);
+  if (!nextCode || map.done || nextWhen > Date.now() + 30 * 60000 || !settings.apiKey || journeyLivePending ||
+      Date.now() - journeyLiveAt < 120000) return;
+  journeyLivePending = true;
+  journeyLiveAt = Date.now();
+  transit.getArrivals("CT", nextCode, settings.apiKey, 10, function () {
+    journeyLivePending = false;
+  }, settings.agencies);
+}
+
 /* -------------------------------------------------- the pinned stop and
                                                         the launcher line */
 
@@ -1189,6 +1277,10 @@ function agencyOptions(settings) {
 function handleRequest(req) {
   var settings = loadSettings();
   if (req.cmd === "map") {
+    if (req.track && req.a === "CT" && req.c && req.t) {
+      if (req.layer) return respondJourney(req, settings, journeyFix);
+      return locateJourney(req, function (fix) { respondJourney(req, settings, fix); });
+    }
     function mapReply() {
       var maps = require("./transitMap");
       maps.getMap(req, settings.apiKey, function (err, map) {
