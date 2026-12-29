@@ -18,6 +18,7 @@
  *                          // sent until a rows response succeeds, then
  *                          // deleted. fresh=1 bypasses the phone's instant
  *                          // stale reply (the revalidation follow-up).
+ *   { id, cmd: "agencies", a?, w? }  // read or set one agency enabled state
  *   { id, cmd: "arrivals", agency, stop, lim? }  // lim = how many arrivals to
  *                          // return (watch "load more"; phone caps it)
  *   { id, cmd: "fav",      a, c, n, w }  // set favorite (agency/code/name);
@@ -48,6 +49,7 @@
  *                           // fix=N means these distances were measured from
  *                           // a REMEMBERED location fix N minutes old (GPS
  *                           // was off or refused); absent for a live fix.
+ *   { id, type: "agencies", agencies: [[code, name, enabled], ...] }
  *   { id, type: "arrivals", arrivals: [{ line, dest, min, k?, s?, t?, q?, h? }], asof }
  *                           // asof = epoch ms these predictions were FETCHED,
  *                           // which is not when they arrive: a phone-side
@@ -98,6 +100,8 @@ const REQUEST_TIMEOUT_MS = 15000;
 const MAX_PENDING = 6;
 
 const message = new Message({
+  input: 3072,
+  output: 1024,
   keys: ["Request", "Response", "SettingsChanged"],
   onReadable() {
     const msg = this.read();
@@ -257,6 +261,12 @@ export const protocol = {
    * Ask the phone for live arrivals at one stop. limit raises how many the
    * phone returns (watch "load more"). Resolves to { arrivals: [...] }.
    */
+  agencies(code, want) {
+    const body = { cmd: "agencies" };
+    if (code !== undefined) { body.a = code; body.w = want; }
+    return request(body);
+  },
+
   arrivals(agency, stopCode, limit) {
     const body = { cmd: "arrivals", agency, stop: stopCode };
     if (limit) body.lim = limit;
