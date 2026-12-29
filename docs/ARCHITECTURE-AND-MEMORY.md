@@ -4,8 +4,8 @@ Read this to understand *why* the app is shaped the way it is — especially
 why the watch side does so little. For step-by-step crash debugging, use
 `docs/WATCH-DEBUGGING-PLAYBOOK.md`; this file is the background story.
 
-**One-paragraph summary:** the watch’s JavaScript VM gets one 32 KB memory
-arena, and the app’s own compiled code is loaded into that same arena — so
+**One-paragraph summary:** the firmware default is a 32 KB JavaScript VM
+arena, and the app’s own compiled code consumes runtime memory — so
 every byte of watch-side JS you write is a byte of runtime memory you lose.
 This app spent weeks riding that ceiling, producing a long series of
 “memory full” crashes that each looked like a different bug. The durable
@@ -13,7 +13,7 @@ answer is an architecture rule: **the watch is a thin client** (draw, fit
 text, buttons), and **the phone does everything else** (location, network,
 merge, sort, format).
 
-## The hard constraint: 32 KB for everything
+## The default firmware constraint: 32 KB for everything
 
 On Pebble Time 2 the Moddable XS VM is created by the firmware with a
 single **32 KB arena** shared by:
@@ -41,8 +41,8 @@ the firmware itself — see the escape hatch below.
 
 ### The escape hatch, no longer dormant on the dev watch
 
-`src/c/mdbl.c` requests bigger heaps (8 KB stack / 32 KB slots / 32 KB
-chunks ≈ 72 KB total, out of emery’s ~122 KB app RAM) via
+`src/c/mdbl.c` requests bigger heaps (currently 6 KB stack / 38 KB slots / 32 KB
+chunks = 76 KB total, out of emery’s ~122 KB app RAM) via
 `ModdableCreationRecord`. Two gotchas discovered the hard way:
 
 1. If **any** of stack/slot/chunk is nonzero, **all three** must be —
@@ -60,11 +60,12 @@ instrumentation log (below): “Chunk available” jumps from ~8192 to 32768.
 **This happened on the dev watch 2026-07-12** (firmware v4.23.0):
 instruments confirm chunk 32768 / slot 32752 / stack 8192 — the full
 ~72 KB. The 32 KB numbers throughout this doc remain the portable
-baseline (any un-updated watch reverts to them), but on the dev device
-the binding constraint is gone. The defensive trades bought under 32 KB
-(payload budgets, serve-as-final rows cache, frame-hold refresh, refresh
-cooldown) are now deliberately reversible — the relaxation checklist
-with code locations lives in the playbook §B, at the RESOLVED entry.
+baseline (any un-updated watch reverts to them). The current dev device
+uses fixed larger pools. The later 76 KB creation record still has
+independent slot and chunk ceilings, and loaded mods, message buffers
+and graphics allocations also consume native app RAM. The playbook §B
+records the post-firmware measurements and which earlier tradeoffs were
+relaxed. Re-measure before adjusting any remaining memory bound.
 
 ## The design rules that follow
 
@@ -74,9 +75,11 @@ with code locations lives in the playbook §B, at the RESOLVED entry.
    single pre-merged rows list — favorites (sorted nearest-first, with dim
    flags) then nearby stops, subtitles already formatted (“SF · 320 m ·
    no arrivals”). The watch never merges, sorts, or formats.
-3. **Rows payload ≤ 700 bytes.** The watch parses it with only a few KB of
-   chunk-heap slack. The phone sheds the farthest nearby stops first and
-   never sheds favorites.
+3. **Budget the final serialized rows response.** Current limits are 1600 B
+   for page 0 and 1000 B for append pages (see design §9 for the firmware
+   constraints). The phone sheds farthest nonfavorites first and, if
+   necessary, farthest favorites from the response. Saved favorites stay
+   in phone persistence.
 4. **Text is fitted lazily, inside `draw()`.** Fitting (ellipsizing to the
    screen width) needs font metrics, so it must happen on the watch — but
    only for rows actually scrolled into view, at most once per row, inside
@@ -95,7 +98,12 @@ with code locations lives in the playbook §B, at the RESOLVED entry.
 7. **Every user-triggerable request has an in-flight guard**
    (`nearbyPending`, `arrivalsPending`) — mashed buttons must be no-ops,
    because each in-flight request pins live memory until its round trip
-   ends.
+   ends. Serialize the transport and rate-limit cached responses.
+8. **Render color layers separately when full raster drawing exhausts slots.**
+   The verified BART approach uses one reusable 3840 B mask, one color per
+   response, native Base64 decoding outside draw(), one framebuffer update
+   per color, and partial clock/header redraws. See the BART memory entry
+   in the [playbook](WATCH-DEBUGGING-PLAYBOOK.md).
 
 ## The crash history, compressed
 
@@ -114,6 +122,9 @@ Every one of these presented as `Alloy: Fatal Error / memory full`:
 The meta-lesson: at near-zero headroom the crash site moves with every
 rebuild, so plausible fixes keep “working” briefly. Measure headroom
 before trusting any diagnosis (playbook §B/§F).
+
+For a reusable symptom-to-fix reference, including later crash cases and
+functional bugs, see [Troubleshooting reference](TROUBLESHOOTING.md).
 
 ## Seeing memory numbers (works on all firmware)
 
@@ -141,11 +152,13 @@ Columns, in order:
 | 10 | Slot used | | | |
 
 “…used/available” pairs are current-use vs current-capacity in bytes;
-capacities grow inside the 32 KB arena, so `chunk avail + slot avail +
+on old firmware capacities grow inside the 32 KB arena, so `chunk avail + slot avail +
 stack avail` approaching 32 K means the arena is saturated. At a crash the
 log also prints the literal `fxAbort memory full:` line — start `pebble
 logs` *before* `pebble install` to catch launch-time events.
 
 Healthy post-response numbers on 32 KB firmware (2026-07-07, thin-client
 app, 9 favorites + nearby stops): chunk ≈ 5.0/5.9 KB, slot ≈ 17.6/19.4 KB,
-stack 288/6144, zero aborts.
+stack 288/6144, zero aborts. On the later 76 KB record the successful BART
+San Francisco map diagnostic measured 2824 B native free,
+12204/32768 chunk and 31216/38896 slots. Compare each pool independently.

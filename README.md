@@ -39,7 +39,7 @@ The built-in agencies have settings toggles; `CC` and any other
 [511 operator code](https://511.org/open-data/transit) go in the “Extra
 agency codes” field. HCC and FCC use Peninsula Shuttles RTPI and do not need
 a 511 API key. Only `SF`, `BA`, `CT`, `AC`, `GG`, `SM`, `SB`, and `CC`
-get a brand color on the list screen (`AGENCY_COLORS`, `design.md` §5) —
+get a shared brand color on the stop list and Agencies screen (`AGENCY_COLORS`, `design.md` §5) —
 every other extra code still works, just drawn in gray.
 
 This repo doubles as a **boilerplate for future Pebble apps**. `AGENTS.md`
@@ -56,6 +56,7 @@ Pebble’s modern **Alloy** framework (no C required).
 ├── docs/TRANSIT-SCHEDULES.md ← schedule fallback sources and update dates
 ├── docs/ARCHITECTURE-AND-MEMORY.md ← why the watch is a thin client (READ ME)
 ├── docs/WATCH-DEBUGGING-PLAYBOOK.md ← crash debugging decision tree
+├── docs/TROUBLESHOOTING.md ← reusable fixes indexed by symptom
 └── src/
     ├── embeddedjs/           ← runs ON THE WATCH (UI and buttons only)
     │   ├── manifest.json     ← every watch module must be listed here
@@ -242,9 +243,28 @@ foreground on the phone, or `pebble install` fails with
 | Back | Exit the app (the pinned stop is kept) | Put the cursor away, or return to the stop list |
 | **Up + Back together** | Exit the app, **keeping** the pinned stop | Exit the app, **keeping** the pinned stop |
 
-**Change agencies on the watch:** hold Up for half a second from the stop list. Use Up/Down to select an agency, Select to enable or disable it, and Back to return to a refreshed stop list. The phone must be connected to save the setting.
+**Transit maps:** hold Select over an agency in the Agencies screen to open
+its pixel network map. Hold Up on an arrivals screen to open the highlighted
+route and direction (or the first visible departure if there is no route
+cursor). Up/Down scroll the route diagram, Select switches to the full agency
+map, and Back returns to the previous screen. In a network map, Select zooms in, Up/Down navigate the preceding/next
+quadrant, and Back zooms out. Back on the overview returns to the route
+diagram if it was opened from one.
+Bundled agency maps require a phone connection and work without internet.
+BART uses its licensed developer map with line colors, station names and
+transfer symbols. The originating station region or San Francisco opens
+first. Up/Down navigate regions, Back returns to the overview, and Select
+zooms into the default region. See [Transit maps](docs/TRANSIT-MAPS.md)
+for artwork attribution and regeneration. Caltrain uses an original map
+based on its official GTFS geometry, station zones and transfer information,
+with seven regional views and the same controls.
 
-Two things are worth calling out because they are not guessable:
+**Change agencies directly on the watch:** hold Up for half a second from the
+stop list. In Agencies, Up and Down select a row, Select toggles it, and Back
+returns to a refreshed stop list. Changes save immediately to the phone’s
+settings, so the phone must be connected but its app need not be opened.
+
+Other gestures:
 
 - **Down is held to reveal the route cursor.** The arrivals screen has no
   cursor until you ask for it — it is a readout, not a menu.
@@ -300,9 +320,6 @@ counts down from the watch’s own copy.
 
 The stop-count setting is a **starting default, not a limit**: press Down at
 the bottom of the list to load more, farther stops, as many times as you like.
-The phone keeps track of the stops it has already delivered, so later pages do
-not repeat them; saved favorites that did not fit on the opening page are
-included before farther ordinary stops.
 Each press searches farther out than the last (5 km, 10, 20, …), so you can keep
 going until there is genuinely nothing left to find. The watch holds the most
 recent 24 rows in memory (favorites always stay pinned at the top), so stops you

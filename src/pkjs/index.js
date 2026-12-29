@@ -1188,6 +1188,11 @@ function agencyOptions(settings) {
 
 function handleRequest(req) {
   var settings = loadSettings();
+  if (req.cmd === "map") {
+    return require("./transitMap").getMap(req, settings.apiKey, function (err, map) {
+      respond(req.id, err ? { type: "error", message: err.message } : map);
+    });
+  }
   if (req.cmd === "agencies") {
     if (req.a !== undefined) {
       var options = agencyOptions(settings);

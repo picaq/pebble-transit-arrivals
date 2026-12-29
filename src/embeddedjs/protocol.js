@@ -18,7 +18,8 @@
  *                          // sent until a rows response succeeds, then
  *                          // deleted. fresh=1 bypasses the phone's instant
  *                          // stale reply (the revalidation follow-up).
- *   { id, cmd: "agencies", a?, w? }  // read or set one agency enabled state
+ *   { id, cmd: "map", a, c?, l?, dest?, t?, at?, scheduledAt?, o?, k? }
+ *   { id, cmd: "agencies", a?, w? }  // read settings or set one agency to 0/1
  *   { id, cmd: "arrivals", agency, stop, lim? }  // lim = how many arrivals to
  *                          // return (watch "load more"; phone caps it)
  *   { id, cmd: "fav",      a, c, n, w }  // set favorite (agency/code/name);
@@ -35,7 +36,7 @@
  *                          // — the watch keeps its own record and does not
  *                          // depend on the answer.
  * Response JSON:
- *   { id, type: "rows",     rows: [{ a, c, n, s, f?, m? }], stale?, fix? }
+ *   { id, type: "rows",     rows: [{ a, c, n, s, f?, m?, b?, d? }], stale?, fix? }
  *                           // One pre-merged, pre-sorted, display-ready list:
  *                           // favorites (nearest first) then nearby stops.
  *                           // a=agency, c=code, n=name (truncated),
@@ -49,6 +50,7 @@
  *                           // fix=N means these distances were measured from
  *                           // a REMEMBERED location fix N minutes old (GPS
  *                           // was off or refused); absent for a live fix.
+ *   { id, type: "map", a, title, grid? or rows?, start?, total?, selected?, footer? }
  *   { id, type: "agencies", agencies: [[code, name, enabled], ...] }
  *   { id, type: "arrivals", arrivals: [{ line, dest, min, k?, s?, t?, q?, h? }], asof }
  *                           // asof = epoch ms these predictions were FETCHED,
@@ -64,7 +66,7 @@
  *                           // the watch maps it to its palette
  *                           // (LINE_COLOR_CODES, main.js). s=1 marks a
  *                           // schedule-based minute for gray rendering;
- *                           // t is a Caltrain train number; q is the epoch
+ *                           // t is a Caltrain train number; h is its scheduled stop clock time; q is the epoch
  *                           // millisecond for a schedule minute more than
  *                           // two minutes from the live estimate.
  *   { id, type: "fav",      fav: 1|0 } // state after the toggle
@@ -253,6 +255,16 @@ export const protocol = {
     return request(body);
   },
 
+  transitMap(body) {
+    return request(body);
+  },
+
+  agencies(code, want) {
+    const body = { cmd: "agencies" };
+    if (code !== undefined) { body.a = code; body.w = want; }
+    return request(body);
+  },
+
   moreStops(off, page) {
     return request({ cmd: "nearby", more: 1, off: off, page: page });
   },
@@ -261,12 +273,6 @@ export const protocol = {
    * Ask the phone for live arrivals at one stop. limit raises how many the
    * phone returns (watch "load more"). Resolves to { arrivals: [...] }.
    */
-  agencies(code, want) {
-    const body = { cmd: "agencies" };
-    if (code !== undefined) { body.a = code; body.w = want; }
-    return request(body);
-  },
-
   arrivals(agency, stopCode, limit) {
     const body = { cmd: "arrivals", agency, stop: stopCode };
     if (limit) body.lim = limit;

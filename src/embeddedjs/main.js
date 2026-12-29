@@ -21,6 +21,7 @@
  */
 
 import Poco from "commodetto/Poco";
+import Bitmap from "commodetto/Bitmap";
 import Button from "pebble/button";
 import Timer from "timer";
 import protocol from "./protocol";
@@ -151,8 +152,8 @@ const AGENCY_COLORS = {
                                        // white, so burgundy alone carries the
                                        // brand, same tradeoff as every other
                                        // single-color approximation here)
-  HCC: render.makeColor(0, 192, 254),
-  FCC: render.makeColor(128, 247, 115),
+  HCC: render.makeColor(0, 170, 255),
+  FCC: render.makeColor(0, 170, 0),
   GCC: render.makeColor(0, 170, 128)
 };
 
@@ -346,15 +347,38 @@ const FIX_SUFFIX = "m old";
 const MODE_LIST = 0;
 const MODE_ARRIVALS = 1;
 const MODE_AGENCIES = 2;
+const MODE_MAP = 3;
+const MAP_TILE_W = 192;
+const MAP_TILE_H = 160;
+const MAP_TILE_COLORS = [WHITE, BLACK, LINE_COLOR_CODES.r, LINE_COLOR_CODES.o,
+  LINE_COLOR_CODES.y, LINE_COLOR_CODES.g, LINE_COLOR_CODES.b, GRAY];
+const MAP_ROW_H = 24;
+const VISIBLE_MAP_ROWS = Math.floor((render.height - HEADER_H - 18) / MAP_ROW_H);
 const AGENCY_ROW_H = 26;
 const VISIBLE_AGENCIES = Math.floor((render.height - HEADER_H - 18) / AGENCY_ROW_H);
 
 const state = {
   mode: MODE_LIST,
+  mapData: null,
+  mapBitmap: null,
+  mapPixels: null,
+  mapReq: null,
+  mapRouteReq: null,
+  mapParent: MODE_LIST,
+  mapAgencySel: 0,
+  mapPending: false,
+  mapTop: 0,
+  mapTapAt: 0,
+  mapTapDir: "",
+  mapZoom: 1,
+  mapPan: 0,
+  mapStatus: "",
+  mapSaved: false,
   agencyRows: [],
   agencySel: 0,
   agencyTop: 0,
   agencyPending: false,
+  agencyOkAt: 0,
   agencyStatus: "",
   upTimer: null,
   status: "Loading…",         // status line when a screen has no rows yet
@@ -380,7 +404,6 @@ const state = {
                               // OFFLINE_FALLBACK_MS to show the offline countdown
                               // without waiting out the 15 s request timeout
   arrTop: 0,                   // first visible arrival (scroll window)
-  selTrain: "",
   selLine: "",                // the route the cursor is on, "" = no cursor. This,
                               // not arrSel, is what draw() compares against: the
                               // cursor picks a ROUTE, and a route arrives more
@@ -479,8 +502,8 @@ function setRowsFromResponse(list) {
     const row = {
       agency: r.a, code: r.c, name: r.n, sub: r.s, fav: !!r.f, dim: !!r.m
     };
-    if (r.b) row.block = true;
     if (r.d) row.displayAgency = r.d;
+    if (r.b) row.block = true;
     return row;
   });
   if (state.sel >= state.rows.length) state.sel = Math.max(0, state.rows.length - 1);
@@ -635,7 +658,7 @@ function drawHeaderBusy(title) {
   render.end();
 }
 
-function draw() {
+function draw(fullMap) {
   // No frame freeze: the arrivals screen keeps drawing (and ticking) through a
   // refresh, exactly like the list. The old `if (state.refreshing) return;`
   // hard-froze it for the whole round trip, which hid the arrivals for the full
@@ -645,7 +668,9 @@ function draw() {
   // real parse (playbook §B, tenth recurrence). state.refreshing now only marks
   // "arrivals request in flight" (drives that release and the "…" header).
   render.begin();
-  render.fillRectangle(WHITE, 0, 0, render.width, render.height);
+  if (!fullMap && state.mode === MODE_MAP && state.mapData && state.mapData.tile) {
+    render.fillRectangle(WHITE, 0, render.height - 18, render.width, 18);
+  } else render.fillRectangle(WHITE, 0, 0, render.width, render.height);
 
   if (state.mode === MODE_LIST) {
     fitVisibleRows(); // no-op once the visible rows are fitted
@@ -700,6 +725,8 @@ function draw() {
         render.drawText(row.subtitle, fontSub, sub, 6 + row.agencyW, y + 22);
       }
     }
+  } else if (state.mode === MODE_MAP) {
+    drawMap();
   } else if (state.mode === MODE_AGENCIES) {
     drawHeader("Agencies", state.agencyPending);
     for (let i = 0; i < VISIBLE_AGENCIES; i++) {
@@ -707,12 +734,15 @@ function draw() {
       if (idx >= state.agencyRows.length) break;
       const row = state.agencyRows[idx];
       const y = HEADER_H + i * AGENCY_ROW_H;
-      if (idx === state.agencySel) render.fillRectangle(ACCENT, 0, y, 4, AGENCY_ROW_H);
-      drawCircleMarker(AGENCY_COLORS[row[0]] || SUB_GRAY, 16, y + 6, !!row[2]);
-      render.drawText(row[1], fontRow, AGENCY_COLORS[row[0]] || SUB_GRAY, 32, y + 2);
+      const selected = idx === state.agencySel;
+      const brand = AGENCY_COLORS[row[0]] || SUB_GRAY;
+      if (selected) render.fillRectangle(ACCENT, 0, y, 4, AGENCY_ROW_H);
+      drawCircleMarker(brand, 16, y + 6, !!row[2]);
+      render.drawText(row[1], fontRow, brand, 32, y + 2);
     }
     render.drawText(state.agencyStatus || (state.agencyPending && !state.agencyRows.length
-      ? "Loading…" : "Select to toggle"), fontSub, SUB_GRAY, 4, render.height - 18);
+      ? "Loading…" : "Select to toggle"), fontSub, SUB_GRAY,
+                    4, render.height - 18);
   } else {
     // Fit the stop name to the bar in-frame, once per stop (same lazy pattern
     // as fitVisibleRows — measurement is only safe inside begin()/end()).
@@ -793,7 +823,7 @@ function draw() {
         // means the row you care about is still rendered the way you were
         // already reading it — a selection bar would recolor it instead.
         // Three comparisons against constants; allocates nothing.
-        const off = state.selLine !== "" && (state.selTrain && !state.selLocked ? a.t !== state.selTrain : a.line !== state.selLine);
+        const off = state.selLine !== "" && a.line !== state.selLine;
         const minFg = a.s
           ? (off ? SUB_GRAY_DIM : GRAY)
           : (off ? BLACK_DIM : BLACK);
@@ -1038,6 +1068,7 @@ function fetchNearby(fresh) {
     .then(resp => {
       state.nearbyPending = false;
       state.listRefreshing = false;
+      if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
       const isStale = !!resp.stale;
       // resp.fix: the phone could not get a live position and ranked these
       // stops from a remembered one, N minutes old. Say so rather than let a
@@ -1141,6 +1172,7 @@ function fetchMore() {
   protocol.moreStops(state.moreOff, state.morePage)
     .then(resp => {
       state.nearbyPending = false;
+      if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
       const more = resp.rows || [];
       if (!more.length) {
         if (resp.more) {
@@ -1305,7 +1337,7 @@ function fetchArrivals() {
       if (state.selLine) {
         let at = -1;
         for (let i = 0; i < state.arrivals.length; i++) {
-          if (state.selTrain && !state.selLocked ? state.arrivals[i].t === state.selTrain : state.arrivals[i].line === state.selLine) { at = i; break; }
+          if (state.arrivals[i].line === state.selLine) { at = i; break; }
         }
         setArrSel(at);
       }
@@ -1422,13 +1454,11 @@ function setArrSel(i) {
   if (i < 0 || !state.arrivals.length) {
     state.arrSel = -1;
     state.selLine = "";
-    state.selTrain = "";
     state.selLocked = false;
     return;
   }
   state.arrSel = i;
   state.selLine = state.arrivals[i].line;
-  state.selTrain = state.stop && state.stop.agency === "CT" ? state.arrivals[i].t || "" : "";
   if (state.arrSel < state.arrTop) state.arrTop = state.arrSel;
   else if (state.arrSel >= state.arrTop + VISIBLE_ARRIVALS) {
     state.arrTop = state.arrSel - VISIBLE_ARRIVALS + 1;
@@ -1464,7 +1494,7 @@ function moveArrSel(dir) {
   for (;;) {
     i += dir;
     if (i < 0 || i >= state.arrivals.length) return; // no further route that way
-    if (state.stop.agency === "CT" || state.arrivals[i].line !== state.selLine) break;
+    if (state.arrivals[i].line !== state.selLine) break;
   }
   setArrSel(i);
   draw();
@@ -1484,69 +1514,6 @@ function rememberStop() {
   state.lastLine = state.selLine || 0;
   state.lastStop = state.stop;
   savePin(state.stop, state.arrivals, state.arrivalsAt, state.lastLine);
-}
-
-function drawCircleMarker(color, x, y, filled) {
-  for (let j = 0; j < AGENCY_CIRCLE.length; j++) {
-    render.fillRectangle(color, x + 7 - AGENCY_CIRCLE[j] / 2, y + j,
-                         AGENCY_CIRCLE[j], 1);
-  }
-  if (!filled) {
-    for (let j = 0; j < AGENCY_CIRCLE_INNER.length; j++) {
-      render.fillRectangle(WHITE, x + 7 - AGENCY_CIRCLE_INNER[j] / 2, y + 2 + j,
-                           AGENCY_CIRCLE_INNER[j], 1);
-    }
-  }
-}
-
-function fetchAgencies(code, want) {
-  if (state.agencyPending) return;
-  state.agencyPending = true;
-  state.agencyStatus = "";
-  draw();
-  protocol.agencies(code, want).then(resp => {
-    state.agencyPending = false;
-    if (state.mode !== MODE_AGENCIES) return;
-    state.agencyRows = resp.agencies || [];
-    state.agencySel = Math.min(state.agencySel, Math.max(0, state.agencyRows.length - 1));
-    state.agencyTop = Math.min(state.agencyTop, state.agencySel);
-    draw();
-  }).catch(() => {
-    state.agencyPending = false;
-    if (state.mode !== MODE_AGENCIES) return;
-    state.agencyStatus = "Select to retry";
-    draw();
-  });
-}
-
-function openAgencies() {
-  state.mode = MODE_AGENCIES;
-  state.rows = [];
-  state.listRefreshing = false;
-  state.agencyRows = [];
-  state.agencySel = 0;
-  state.agencyTop = 0;
-  state.agencyStatus = "";
-  fetchAgencies();
-}
-
-function closeAgencies() {
-  state.mode = MODE_LIST;
-  state.agencyRows = [];
-  state.sel = 0;
-  state.top = 0;
-  state.listText = "";
-  state.fixText = "";
-  state.status = "Finding stops…";
-  draw();
-  fetchNearby(true);
-}
-
-function agencySelectTap() {
-  if (state.agencyPending) return;
-  const row = state.agencyRows[state.agencySel];
-  if (state.agencyStatus || !row) fetchAgencies();
-  else fetchAgencies(row[0], row[2] ? 0 : 1);
 }
 
 function closeArrivals() {
@@ -1583,6 +1550,380 @@ function closeArrivals() {
   }
 }
 
+function drawCircleMarker(color, x, y, filled) {
+  for (let j = 0; j < AGENCY_CIRCLE.length; j++) {
+    const width = AGENCY_CIRCLE[j];
+    render.fillRectangle(color, x - (width >> 1), y + j, width, 1);
+  }
+  if (!filled) {
+    for (let j = 0; j < AGENCY_CIRCLE_INNER.length; j++) {
+      const width = AGENCY_CIRCLE_INNER[j];
+      render.fillRectangle(WHITE, x - (width >> 1), y + 2 + j, width, 1);
+    }
+  }
+}
+
+function paintMapPlane(data, bytes) {
+  const pixels = state.mapPixels;
+  pixels.fill(255);
+  let pos = 0;
+  for (let i = 0; i < bytes.length;) {
+    let skip = bytes[i++];
+    while (skip === 255) {
+      pos += skip;
+      skip = bytes[i++];
+    }
+    pos += skip;
+    const end = i + bytes[i] + 1;
+    i++;
+    while (i < end) pixels[pos++] = bytes[i++];
+  }
+  const left = (render.width - MAP_TILE_W) >> 1;
+  const top = HEADER_H + Math.max(0, (render.height - HEADER_H - 18 - MAP_TILE_H) >> 1);
+  render.begin(0, HEADER_H, render.width, render.height - HEADER_H - 18);
+  render.drawMonochrome(state.mapBitmap, data.a === "CT" && data.color === 2 ? AGENCY_COLORS.CT : MAP_TILE_COLORS[data.color], undefined, left, top);
+  if (!data.next && data.marker) {
+    const x = left + data.marker[0] - 5;
+    const y = top + data.marker[1] - 5;
+    render.fillRectangle(ACCENT, x, y, 11, 2);
+    render.fillRectangle(ACCENT, x, y + 9, 11, 2);
+    render.fillRectangle(ACCENT, x, y, 2, 11);
+    render.fillRectangle(ACCENT, x + 9, y, 2, 11);
+  }
+  render.end();
+}
+
+function drawMap() {
+  const data = state.mapData;
+  drawHeader(data ? data.title : "Map", state.mapPending);
+  if (!data) {
+    render.drawText(state.mapStatus || "Loading map…", fontSub, GRAY, 8, HEADER_H + 12);
+    return;
+  }
+  if (data.tile) {
+    render.drawText(data.footer, fontSub, SUB_GRAY, 4, render.height - 18);
+    if (!data.page) {
+      drawCircleMarker(BLACK, 76, render.height - 16, false);
+      render.drawText("Transfer", fontSub, SUB_GRAY, 84, render.height - 18);
+    }
+    return;
+  }
+  const color = data.grid ? (AGENCY_COLORS[data.a] || BLACK) :
+    (LINE_COLOR_CODES[state.mapReq.k] || LINE_COLORS[colorIndexForLine(state.mapReq.l || "")]);
+  if (data.grid) {
+    if (state.mapBitmap) render.drawMonochrome(state.mapBitmap, color, undefined,
+      (render.width - 128) >> 1, HEADER_H + 5);
+    render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : state.mapZoom === 1 ? "Sel: zoom" : "Up/Down · Back out"), fontSub,
+      SUB_GRAY, 4, render.height - 18);
+    return;
+  }
+  for (let i = 0; i < VISIBLE_MAP_ROWS; i++) {
+    const index = state.mapTop + i;
+    if (index >= data.rows.length) break;
+    const y = HEADER_H + i * MAP_ROW_H;
+    const absolute = data.start + index;
+    const marked = absolute === data.selected;
+    if (absolute > 0) render.fillRectangle(color, 15, y, 2, 12);
+    if (absolute + 1 < data.total) render.fillRectangle(color, 15, y + 12, 2, 12);
+    drawCircleMarker(color, 16, y + 5, marked);
+    render.drawText(data.rows[index], marked ? fontRow : fontSub, BLACK, 29, y + (marked ? 2 : 4));
+  }
+  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
+}
+
+function prepareMapBitmap() {
+  if (!state.mapPixels) {
+    state.mapPixels = new Uint8Array(2048);
+    state.mapBitmap = new Bitmap(128, 128, Bitmap.MonochromeAligned, state.mapPixels.buffer, 0);
+  }
+  const pixels = state.mapPixels;
+  pixels.fill(255);
+  const scale = 2 * state.mapZoom;
+  const x0 = state.mapZoom === 1 ? 0 : (state.mapPan % 2) * 32;
+  const y0 = state.mapZoom === 1 ? 0 : ((state.mapPan >> 1) % 2) * 32;
+  const grid = state.mapData.grid;
+  for (let y = 0; y < 128; y++) {
+    for (let x = 0; x < 128; x++) {
+      const bit = (y0 + Math.floor(y / scale)) * 64 + x0 + Math.floor(x / scale);
+      const ch = grid.charCodeAt(bit >> 2);
+      const nibble = ch > 57 ? ch - 87 : ch - 48;
+      if (nibble & (8 >> (bit & 3))) pixels[y * 16 + (x >> 3)] &= ~(1 << (x & 7));
+    }
+  }
+}
+
+function fetchMap(offset, targetTop) {
+  if (state.mapPending || !state.mapReq) return;
+  const req = state.mapReq;
+  if (!req.c && (req.a === "BA" || req.a === "CT")) {
+    req.layer = 0;
+    state.mapData = null;
+  }
+  if (offset !== undefined) req.o = offset;
+  const storageKey = "routeMap.v1";
+  const key = req.c ? JSON.stringify([req.a, req.c, req.l, req.dest, req.t, req.o,
+    new Date(req.scheduledAt || req.at).getHours() < 12 ? 0 : 1]) : "";
+  state.mapPending = true;
+  state.mapStatus = "";
+  try {
+    const saved = req.c ? JSON.parse(localStorage.getItem(storageKey) || "null") : null;
+    if (saved && saved.key === key) {
+      state.mapData = saved.data;
+      state.mapSaved = true;
+      state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - saved.data.start);
+    }
+  } catch (e) {}
+  draw();
+  function failed() {
+    if (state.mapReq !== req) return;
+    state.mapPending = false;
+    if (state.mapData && state.mapData.tile) state.mapData = null;
+    state.mapStatus = state.mapSaved ? "" : "Map unavailable";
+    draw();
+  }
+  function received(resp) {
+    if (state.mapReq !== req) return;
+    state.mapSaved = false;
+    if (resp.tile) {
+      const bytes = Uint8Array.fromBase64(resp.plane);
+      resp.plane = null;
+      if (!state.mapPixels) {
+        state.mapPixels = new Uint8Array(MAP_TILE_W * MAP_TILE_H / 8);
+        state.mapBitmap = new Bitmap(MAP_TILE_W, MAP_TILE_H, Bitmap.MonochromeAligned, state.mapPixels.buffer, 0);
+      }
+      if (!state.mapData) {
+        state.mapData = resp;
+        draw(true);
+      }
+      paintMapPlane(resp, bytes);
+      if (resp.next) {
+        req.layer = resp.next;
+        protocol.transitMap(req).then(received).catch(failed);
+        return;
+      }
+    } else {
+      state.mapData = resp;
+      if (resp.grid) prepareMapBitmap();
+      else {
+        try { localStorage.setItem(storageKey, JSON.stringify({ key: key, data: resp })); } catch (e) {}
+      }
+    }
+    state.mapPending = false;
+    state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - resp.start);
+    draw();
+  }
+  protocol.transitMap(req).then(received).catch(failed);
+}
+
+function openMap() {
+  const parent = state.mode;
+  let req;
+  if (parent === MODE_AGENCIES) {
+    const row = state.agencyRows[state.agencySel];
+    if (!row) return;
+    state.mapAgencySel = state.agencySel;
+    req = { cmd: "map", a: row[0] };
+  } else {
+    if (!state.stop) return;
+    const arrival = state.arrivals[state.arrSel >= 0 ? state.arrSel : state.arrTop];
+    req = { cmd: "map", a: state.stop.agency, m: state.stop.code };
+    if (arrival) {
+      req.c = state.stop.code;
+      req.l = arrival.line;
+      req.dest = arrival.dest;
+      req.t = arrival.t;
+      req.at = arrival.whenMs;
+      req.scheduledAt = arrival.q;
+      req.k = arrival.k;
+    }
+    stopRefreshTimer();
+  }
+  state.mapParent = parent;
+  state.mode = MODE_MAP;
+  state.rows = [];
+  state.arrivals = [];
+  state.agencyRows = [];
+  state.listRefreshing = false;
+  state.refreshing = false;
+  state.mapData = null;
+  state.mapSaved = false;
+  state.mapReq = req;
+  state.mapRouteReq = req.c ? req : null;
+  state.mapZoom = 1;
+  state.mapPan = 0;
+  state.mapTop = 0;
+  state.mapTapAt = 0;
+  state.mapTapDir = "";
+  fetchMap();
+}
+
+function closeMap() {
+  const req = state.mapReq;
+  const data = state.mapData;
+  if (req && (req.a === "BA" || req.a === "CT") && !req.c && req.p !== 0) {
+    state.mapReq = { cmd: "map", a: req.a, m: req.m, p: 0 };
+    state.mapData = null;
+    state.mapPending = false;
+    fetchMap();
+    return;
+  }
+  if (data && data.grid && state.mapZoom === 2) {
+    state.mapZoom = 1;
+    prepareMapBitmap();
+    draw();
+    return;
+  }
+  if (req && !req.c && state.mapRouteReq) {
+    state.mapReq = state.mapRouteReq;
+    state.mapData = null;
+    state.mapBitmap = null;
+    state.mapPixels = null;
+    state.mapPending = false;
+    state.mapSaved = false;
+    fetchMap();
+    return;
+  }
+  state.mapData = null;
+  state.mapBitmap = null;
+  state.mapPixels = null;
+  state.mapReq = null;
+  state.mapRouteReq = null;
+  state.mapPending = false;
+  if (state.mapParent === MODE_AGENCIES) {
+    openAgencies();
+    state.agencySel = state.mapAgencySel;
+    state.agencyTop = Math.max(0, state.agencySel - VISIBLE_AGENCIES + 1);
+  } else {
+    state.mode = MODE_ARRIVALS;
+    state.arrTop = 0;
+    state.arrivalsStatus = "Loading…";
+    draw();
+    fetchArrivals();
+    stopRefreshTimer();
+    state.refreshTimer = Timer.repeat(fetchArrivals, 60000);
+  }
+}
+
+function mapButton(type) {
+  const data = state.mapData;
+  if (!data) { if (type === "select") fetchMap(); return; }
+  if (state.mapPending) return;
+  if (data.tile) {
+    let page = data.page;
+    if (!page && type === "select") page = data.zoom;
+    else if (page && type === "down") page = page % (data.pages - 1) + 1;
+    else if (page && type === "up") page = page > 1 ? page - 1 : data.pages - 1;
+    if (page === data.page || Date.now() - state.mapTapAt < 350) return;
+    state.mapTapAt = Date.now();
+    state.mapReq.p = page;
+    state.mapData = null;
+    fetchMap();
+    return;
+  }
+  if (data.grid) {
+    if (state.mapZoom === 1 && type === "select") state.mapZoom = 2;
+    else if (state.mapZoom === 2 && type === "up") state.mapPan = (state.mapPan + 3) % 4;
+    else if (state.mapZoom === 2 && type === "down") state.mapPan = (state.mapPan + 1) % 4;
+    else return;
+    prepareMapBitmap();
+    draw();
+  } else if (type === "select") {
+    state.mapReq = { cmd: "map", a: data.a, m: state.mapRouteReq && state.mapRouteReq.c };
+    state.mapData = null;
+    state.mapSaved = false;
+    state.mapZoom = 1;
+    state.mapPan = 0;
+    fetchMap();
+  } else if (type === "up" || type === "down") {
+    const now = Date.now();
+    const fast = state.mapTapDir === type && now - state.mapTapAt < 160;
+    state.mapTapAt = now;
+    state.mapTapDir = type;
+    const step = fast ? VISIBLE_MAP_ROWS : 1;
+    const current = data.start + state.mapTop;
+    const target = type === "up" ? Math.max(0, current - step) :
+      Math.min(current + step, Math.max(current, data.total - VISIBLE_MAP_ROWS));
+    if (target === current) return;
+    if (target >= data.start &&
+        Math.min(data.total, target + VISIBLE_MAP_ROWS) <= data.start + data.rows.length) {
+      state.mapTop = target - data.start;
+      draw();
+    } else {
+      const offset = type === "up" ? Math.max(0, target - (10 - VISIBLE_MAP_ROWS)) : target;
+      fetchMap(offset, target);
+    }
+  }
+}
+
+function fetchAgencies(code, want) {
+  if (state.agencyPending) return;
+  state.agencyPending = true;
+  state.agencyStatus = "";
+  draw();
+  protocol.agencies(code, want).then(resp => {
+    state.agencyPending = false;
+    if (state.mode !== MODE_AGENCIES) return;
+    state.agencyRows = resp.agencies || [];
+    state.agencySel = Math.min(state.agencySel, Math.max(0, state.agencyRows.length - 1));
+    state.agencyTop = Math.min(state.agencyTop, state.agencySel);
+    draw();
+  }).catch(() => {
+    state.agencyPending = false;
+    if (state.mode !== MODE_AGENCIES) return;
+    state.agencyStatus = "Select to retry";
+    draw();
+  });
+}
+
+function openAgencies() {
+  state.mode = MODE_AGENCIES;
+  state.rows = [];
+  state.listRefreshing = false;
+  state.agencyRows = [];
+  state.agencySel = 0;
+  state.agencyTop = 0;
+  state.agencyStatus = "";
+  if (state.agencyPending) draw();
+  else fetchAgencies();
+}
+
+function closeAgencies() {
+  state.mode = MODE_LIST;
+  state.agencyRows = [];
+  state.sel = 0;
+  state.top = 0;
+  state.listText = "";
+  state.fixText = "";
+  state.status = "Finding stops…";
+  draw();
+  fetchNearby(true);
+}
+
+function listUpTap() {
+  if (state.sel > 0) { state.sel--; clampScroll(); draw(); }
+  else if (Date.now() >= state.refrOkAt) {
+    state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
+    if (!state.nearbyPending) refreshList();
+  }
+}
+
+function agencySelectTap() {
+  if (state.agencyPending || Date.now() < state.agencyOkAt) return;
+  state.agencyOkAt = Date.now() + LONGPRESS_MS;
+  const row = state.agencyRows[state.agencySel];
+  if (state.agencyStatus || !row) fetchAgencies();
+  else fetchAgencies(row[0], row[2] ? 0 : 1);
+}
+
+function arrivalsUpTap() {
+  if (state.arrSel >= 0 && !state.selLocked) moveArrSel(-1);
+  else if (state.arrTop > 0) { state.arrTop--; draw(); }
+  else if (Date.now() >= state.refrOkAt) {
+    state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
+    fetchArrivals();
+  }
+}
+
 /* --------------------------------------------------------------- buttons */
 
 // NOTE: registering "back" replaces its single-tap auto-exit behavior with
@@ -1598,22 +1939,17 @@ new Button({
         if (state.upTimer) {
           Timer.clear(state.upTimer);
           state.upTimer = null;
-          if (!state.chordFired && state.mode === MODE_LIST) {
-            if (state.sel > 0) { state.sel--; clampScroll(); draw(); }
-            else if (Date.now() >= state.refrOkAt) {
-              state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
-              if (!state.nearbyPending) refreshList();
-            }
-          }
+          if (!state.chordFired && state.mode === MODE_LIST) listUpTap();
+          else if (!state.chordFired && state.mode === MODE_ARRIVALS) arrivalsUpTap();
         }
       }
-      if (type === "select" && state.mode === MODE_AGENCIES && !state.chordFired) agencySelectTap();
       // Releasing before a long-press timer fires cancels it — Select's and
       // Down's holds act MID-hold, so the screen changes while the button is
       // still down and you know it took before you let go.
       if (type === "select" && state.selTimer) {
         Timer.clear(state.selTimer);
         state.selTimer = null;
+        if (state.mode === MODE_AGENCIES && !state.chordFired) agencySelectTap();
       }
       if (type === "down" && state.downTimer) {
         Timer.clear(state.downTimer);
@@ -1630,6 +1966,7 @@ new Button({
       // the screen before we can see whether a chord is forming.
       if (type === "back" && state.mode === MODE_ARRIVALS) backTap();
       else if (type === "back" && state.mode === MODE_AGENCIES) closeAgencies();
+      else if (type === "back" && state.mode === MODE_MAP) closeMap();
       return;
     }
 
@@ -1642,8 +1979,13 @@ new Button({
     if (type === "up") state.upHeld = true;
     if (state.backHeld && state.upHeld) {
       state.chordFired = true;
+      if (state.upTimer) { Timer.clear(state.upTimer); state.upTimer = null; }
       watch.exit();
       return;
+    }
+    if (type !== "up" && state.upTimer) {
+      Timer.clear(state.upTimer);
+      state.upTimer = null;
     }
     // Any press dismisses the pin confirmation.
     if (state.pinMsg) state.pinMsg = "";
@@ -1666,8 +2008,15 @@ new Button({
         // line goes with it (exitApp). To leave and KEEP it, use the chord.
         exitApp();
       }
+    } else if (state.mode === MODE_MAP) {
+      if (type !== "back") mapButton(type);
     } else if (state.mode === MODE_AGENCIES) {
-      if (type === "up" || type === "down") {
+      if (type === "select" && !state.agencyPending && Date.now() >= state.agencyOkAt) {
+        if (!state.selTimer) state.selTimer = Timer.set(() => {
+          state.selTimer = null;
+          if (state.mode === MODE_AGENCIES) openMap();
+        }, LONGPRESS_MS);
+      } else if (type === "up" || type === "down") {
         state.agencySel = Math.max(0, Math.min(state.agencyRows.length - 1,
           state.agencySel + (type === "up" ? -1 : 1)));
         if (state.agencySel < state.agencyTop) state.agencyTop = state.agencySel;
@@ -1701,22 +2050,10 @@ new Button({
         // this handler), which is what leaves room for Up to join it and
         // form the exit chord.
       } else if (type === "up") {
-        // With a cursor: move it, scrolling only when it would leave the
-        // window. Without one: scroll, and at the very top manual-refresh —
-        // rate-limited like the list's pull-to-refresh (the phone's 45 s
-        // arrivals cache answers near-instantly, so the guard alone doesn't
-        // stop refresh-mashing).
-        if (state.arrSel >= 0 && !state.selLocked) {
-          // Cursor still being chosen: move it to the previous ROUTE. At the
-          // first one nothing happens — a refresh there would fight the cursor
-          // rather than serve it.
-          moveArrSel(-1);
-        } else if (state.arrTop > 0) {
-          state.arrTop--; draw();
-        } else if (Date.now() >= state.refrOkAt) {
-          state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
-          fetchArrivals();
-        }
+        if (!state.upTimer) state.upTimer = Timer.set(() => {
+          state.upTimer = null;
+          if (state.mode === MODE_ARRIVALS && !state.chordFired) openMap();
+        }, LONGPRESS_MS);
       } else if (type === "down") {
         if (state.arrSel >= 0 && !state.selLocked) {
           moveArrSel(1); // next ROUTE, skipping this route's other departures
@@ -1753,7 +2090,8 @@ new Button({
 // the reconnect listener below.
 function refreshCurrent() {
   if (state.mode === MODE_ARRIVALS) fetchArrivals();
-  else fetchNearby(false);
+  else if (state.mode === MODE_AGENCIES) fetchAgencies();
+  else if (state.mode === MODE_LIST) fetchNearby(false);
 }
 
 // Re-run the fetch when the phone-side settings change (e.g. the user enabled
@@ -1781,7 +2119,7 @@ protocol.onSettingsChanged = () => {
 // bottom of my favorites." A reconnect is not worth destroying the list the
 // user built; they still have pull-to-refresh (Up-at-top) if they want it.
 watch.addEventListener("connected", () => {
-  if (state.mode === MODE_ARRIVALS) refreshCurrent();
+  if (state.mode === MODE_ARRIVALS || state.mode === MODE_AGENCIES) refreshCurrent();
   else if (state.rows.length && !state.paginated) refreshCurrent();
 });
 
