@@ -6,6 +6,9 @@ for real on Pebble Time 2 hardware or the SDK 4.17 toolchain, and each one
 initially looked like something else. This is a decision tree: classify the
 symptom first, then follow only that section.
 
+For a symptom-to-fix lookup across memory, rendering, networking, favorites
+and schedule bugs, start with [Troubleshooting reference](TROUBLESHOOTING.md).
+
 Written 2026-07 from real debugging sessions. If you learn something new
 that contradicts or extends this file, **update this file** in the same
 change — that’s how it stays trustworthy.
@@ -64,6 +67,17 @@ Checklist, in order:
 
 `pebble screenshot --phone <IP> out.png` (or `--emulator basalt`) is the
 fastest way to confirm what’s actually on screen.
+
+- **AppMessage allocation failure at module load (2026-12-28).** Adding the
+  agency settings screen increased the mod to 30,138 B and the firmware log
+  reported 17,288 B of App bytes free before `Message` construction. Two
+  default 8,200 B buffers plus overhead caused `Exception loading main: Error:
+  app_message_open failed`. The SDK's `pebble/message` constructor accepts
+  `input` and `output` byte limits (confirmed in its native implementation).
+  The initial fix configured 6144 B inbound and 1024 B outbound in
+  `protocol.js` (subsequently reduced to 4096 B inbound for agency maps); the phone
+  rows budget is 1600 characters and watch requests are compact. This frees
+  native app heap without reducing the XS slot or chunk pools.
 
 ---
 
@@ -508,6 +522,51 @@ Debugging order:
 4. If two fixes haven’t stopped it → §D bisection or a discriminating
    repro experiment (e.g. “scroll only, never refresh” vs “refresh only”),
    whichever is cheaper. Do not write a third speculative fix.
+
+---
+
+### Agency network map memory (2026-12-28)
+
+The original 64×64 raster renderer issued a rectangle draw for each
+horizontal run of pixels. Every agency overview could trigger “memory full”
+on hardware. The revised renderer uses a reusable 128×128 monochrome bitmap
+(2 KB), one tinted draw, and no JSON persistence of the agency response.
+The inbound Message buffer was also reduced to 4096 B. In a diagnostic build
+that opened the dense Muni grid at startup on the physical watch, the 1085 B
+response rendered successfully: native free 3888 B, chunk usage 10700/32768,
+and slot usage 29728/38896. The combined changes are verified for that
+startup path; the individual cause of the original crash remains unisolated.
+
+### Shared bitmap for network and line maps
+
+Moving the legacy grid conversion to the phone and reusing the rail tile
+renderer reduced the map archive from 39,790 to 38,731 bytes. A separate 39,113-byte diagnostic with a 5 KiB stack, 38 KiB slots and
+32 KiB chunks loaded rows, opened the 251 diagram, overview and overlapping
+zoom pages, then returned to the diagram. The earlier 4.5 KiB stack test
+reached 4,592 of 4,608 bytes on relaunch. Keep that margin in mind before
+reducing the stack again.
+
+### BART color map slot exhaustion (2026-12-28)
+
+The first eight-color BART implementation received a 2721 B overview and
+failed immediately with `# Slot allocation: failed in fixed size heap`
+after loading the normal 14-row list. A diagnostic that retained the map
+response and bitmap allocation but skipped rendering successfully received
+both the overview and the 3747 B San Francisco page. This isolated the
+failure to the full multi-color decoding/drawing pass. A timer-based
+renderer with substantially larger bytecode also failed at startup.
+
+The verified fix sends one sparse monochrome color plane per AppMessage
+and decodes its Base64 bytes once, outside the draw path. Each plane is
+painted onto the retained framebuffer in a separate update; minute ticks
+repaint the header/footer without recomputing the raster. The 3072 B
+inbox returns another 1024 B to the native heap. The diagnostic loaded
+the normal 14-row list, then the BART overview (seven packets, 189–1045 B)
+and San Francisco (six packets, 492–1911 B) successfully. After rendering
+San Francisco, the physical watch reported 2824 B native free,
+12204/32768 chunk usage and 31216/38896 slot usage. Screenshot confirms
+the colored lines and station labels. Larger color maps must retain this
+per-layer response and rendering discipline.
 
 ---
 

@@ -1125,6 +1125,8 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       if (!name) continue;
       var entry = {
         line: name.slice(0, 10),
+        dir: String(mvj.DirectionRef || ""),
+        rawLine: String(mvj.LineRef || name),
         dest: cleanDest(agency, Array.isArray(mvj.DestinationName)
           ? mvj.DestinationName[0]
           : mvj.DestinationName),
@@ -1203,9 +1205,27 @@ function cachedArrivals(agency, stopCode) {
   return e ? { ts: e.ts, list: e.list } : null;
 }
 
+var lastMapPattern = null;
+function fetchMapPatterns(agency, line, apiKey, cb) {
+  if (!apiKey) return cb(new Error("No 511 API key"));
+  var cached = loadStopCache(agency);
+  var key = agency + ":" + line;
+  if (lastMapPattern && lastMapPattern.key === key) {
+    return cb(null, lastMapPattern.data, cached && cached.alias);
+  }
+  var url = BASE + "/patterns?api_key=" + encodeURIComponent(apiKey) +
+    "&operator_id=" + encodeURIComponent(agency) + "&line_id=" + encodeURIComponent(line) + "&format=json";
+  getJSON(url, function (err, data) {
+    if (!err) lastMapPattern = { key: key, data: data };
+    cb(err, data, cached && cached.alias);
+  }, 8000);
+}
+
 module.exports = {
   findNearbyStops: findNearbyStops,
   stopScale: stopScale,
+  fetchMapStops: fetchStops,
+  fetchMapPatterns: fetchMapPatterns,
   getArrivals: getArrivals,
   cachedArrivals: cachedArrivals,
   getFavoriteStatus: getFavoriteStatus,
