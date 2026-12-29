@@ -405,8 +405,37 @@ function locate(cb) {
 
 var journeyFix = null;
 var journeyFrameTime = 0;
+var journeyFrame = null;
 var journeyLivePending = false;
 var journeyLiveAt = 0;
+
+function journeyFrameKey(req) {
+  var values = {};
+  Object.keys(req).forEach(function (key) {
+    if (key !== "id" && key !== "layer") values[key] = req[key];
+  });
+  return JSON.stringify(values);
+}
+
+function journeyFramePackets(req, fix) {
+  var key = journeyFrameKey(req);
+  var base = {};
+  Object.keys(req).forEach(function (name) {
+    if (name !== "id" && name !== "layer") base[name] = req[name];
+  });
+  var packets = [];
+  var layer = 0;
+  for (;;) {
+    if (layer) base.layer = layer;
+    else delete base.layer;
+    var map = require("./transitJourney").getJourney(base, fix, journeyFrameTime);
+    packets.push(map);
+    if (!map.tile || !map.next) break;
+    layer = map.next;
+  }
+  journeyFrame = { key: key, packets: packets };
+  return packets;
+}
 
 function locateJourney(req, cb) {
   if (req.o !== undefined) return cb(journeyFix);
@@ -425,11 +454,27 @@ function locateJourney(req, cb) {
 function respondJourney(req, settings, fix) {
   var map;
   try {
-    if (!req.layer) journeyFrameTime = Date.now();
-    map = require("./transitJourney").getJourney(req, fix, journeyFrameTime);
+    if (!req.layer) {
+      journeyFrameTime = Date.now();
+      var packets = journeyFramePackets(req, fix);
+      map = packets[0];
+    } else {
+      var key = journeyFrameKey(req);
+      var index = Number(req.layer) - 1;
+      if (!journeyFrame || journeyFrame.key !== key || !journeyFrame.packets[index]) {
+        return respond(req.id, { type: "error", message: "Map frame expired" });
+      }
+      map = journeyFrame.packets[index];
+    }
     if (!map) throw new Error("Train tracking unavailable");
   } catch (err) {
     return respond(req.id, { type: "error", message: err.message });
+  }
+  if (req.layer) {
+    delete map.progress;
+    delete map.nextCode;
+    delete map.nextWhen;
+    return respond(req.id, map);
   }
   var nextCode = map.nextCode;
   var nextWhen = map.nextWhen;
