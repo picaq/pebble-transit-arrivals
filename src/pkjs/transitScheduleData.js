@@ -1,11 +1,32 @@
 module.exports = {
   "feedStart": "20261113",
   "feedEnd": "20270131",
-  "holidayWeekendDates": [
-    "20261126",
-    "20261225",
-    "20270101"
-  ],
+  "serviceExceptions": {
+    "CT": {
+      "20261126": "weekend",
+      "20261127": "special",
+      "20261224": "special",
+      "20261225": "weekend",
+      "20270101": "weekend",
+      "20270118": "special"
+    },
+    "SM": {
+      "20261126": "sunday",
+      "20261225": "sunday",
+      "20270101": "sunday",
+      "20270531": "sunday"
+    },
+    "HCC": {
+      "20260703": "closed",
+      "20270101": "closed"
+    },
+    "FCC": {
+      "20260703": "closed",
+      "20261224": "closed",
+      "20261225": "closed",
+      "20270101": "closed"
+    }
+  },
   "ct": {
     "70261": [
       "San Jose Diridon Caltrain Northbound",
@@ -7129,7 +7150,6 @@ module.exports = {
       "knownRtpiStopIds": {
         "4208876": "6909995"
       },
-      "noServiceDates": [],
       "stops": [
         [
           "4208876",
@@ -7371,11 +7391,6 @@ module.exports = {
       "stopGroups": {
         "4208881": ["4208881", "4242119"]
       },
-      "noServiceDates": [
-        "20261224",
-        "20261225",
-        "20270101"
-      ],
       "stops": [
         [
           "4208876",
@@ -7711,12 +7726,6 @@ module.exports = {
     "feedVersion": "20261216",
     "feedStart": "20261115",
     "feedEnd": "20270619",
-    "specialDates": [
-      "20261126",
-      "20261225",
-      "20270101",
-      "20270531"
-    ],
     "stops": {
       "341949": [
         "28th Ave & Hillsdale Station",
@@ -7735,10 +7744,5 @@ module.exports = {
         [492, 552, 612, 675, 732, 792, 855, 912, 972, 1035, 1092, 1152]
       ]
     }
-  },
-  "specialServiceDates": [
-    "20261127",
-    "20261224",
-    "20270127"
-  ]
+  }
 };
