@@ -582,6 +582,30 @@ collection. Slot use reached 37,248/38,896 B during destination selection.
 The current allocation is tight. Keep future watch code and response
 growth small and verify peak use before changing pool sizes again.
 
+### Map label update startup failure (2026-12-30)
+
+A build with 45,544 B of packaged resources failed at app launch with
+`fxMapArchive`. Removing the watch-side serialized map request comparison
+returned the resource total to 45,127 B and the stop list launched. Adding
+a 25 B guard caused the same startup error again. Consolidating repeated
+watch logic brought the total to 45,049 B (40,941 B archive) and the app
+launched on hardware. Idle native free was 1,964 B, chunks 28,588/31,232 B,
+slots 35,808/38,896 B. Rail label corrections
+are now composited on the phone, keeping the sparse-plane transport.
+Rapid Caltrain map entry was separately reported to exit to the app menu.
+Map entry is guarded against pending arrivals/nearby requests. The exact
+rapid-entry failure has not been reproduced or instrumented.
+
+The subsequent map race fix increased the archive to 41,036 B and
+reproduced `fxMapArchive`. Guarding Back against the pending region request
+and removing redundant state operations reduced it to 40,926 B. The
+stop list launched on hardware with the latter archive. During a pending
+region request, Back is ignored until the request completes.
+
+Preserving the trip ID while simplifying the local map request reduced the
+archive further to 40,891 B. The stop list launched on hardware with
+2,016 B native free, chunks 28,880/31,232 B and slots 35,600/38,896 B.
+
 ### Shared bitmap for network and line maps
 
 Moving the legacy grid conversion to the phone and reusing the rail tile

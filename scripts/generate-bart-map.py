@@ -4,13 +4,14 @@ import argparse
 import colorsys
 import json
 import math
+import re
 from pathlib import Path
 from zipfile import ZipFile
 from io import BytesIO
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from transit_map_render import WIDTH, HEIGHT, PALETTE, encode, kerned_label, place_labels
+from transit_map_render import WIDTH, HEIGHT, PALETTE, encode, kerned_label
 
 # Coordinates in the normalized 2026-09-18 developer-map artwork.
 # code: (label, x, y, label side, interchange)
@@ -140,6 +141,189 @@ REGIONS = [
     ("South Bay", (640, 703, 930, 963), ["902909","909209","909409","909509"]),
 ]
 
+def place_bart_labels(image, route_pixels, labels, font, leaders=False):
+    route_mask = Image.new("L", image.size)
+    route_mask.putdata([255 if value else 0 for value in route_pixels.getdata()])
+    blocked = route_mask.filter(ImageFilter.MaxFilter(5))
+    blocked_pixels = blocked.load()
+    placements = []
+    for label, preferred_x, preferred_y, anchor_x, anchor_y, rect in labels:
+        glyph = kerned_label(label, font)
+        width, height = glyph.size
+        old_width, old_height = rect[2] - rect[0], rect[3] - rect[1]
+        if rect[2] <= anchor_x:
+            preferred_x += old_width - width
+        elif preferred_x < anchor_x:
+            preferred_x += (old_width - width) // 2
+        if rect[3] <= anchor_y:
+            preferred_y += old_height - height
+        elif preferred_y < anchor_y:
+            preferred_y += (old_height - height) // 2
+        ink = [(x, y) for y in range(height) for x in range(width) if glyph.getpixel((x, y))]
+        placement = None
+        for distance in range(WIDTH + HEIGHT):
+            offsets = []
+            for dx in range(-distance, distance + 1):
+                dy = distance - abs(dx)
+                offsets.append((dx, dy))
+                if dy:
+                    offsets.append((dx, -dy))
+            offsets.sort(key=lambda offset: abs(offset[1]))
+            for dx, dy in offsets:
+                cx, cy = preferred_x + dx, preferred_y + dy
+                if cx < 0 or cy < 0 or cx + width > WIDTH or cy + height > HEIGHT:
+                    continue
+                if any(blocked_pixels[cx + x, cy + y] for x, y in ink):
+                    continue
+                placement = (cx, cy)
+                break
+            if placement is not None:
+                break
+        if placement is None:
+            raise ValueError(f"No collision-free position for {label}")
+        cx, cy = placement
+        for x, y in ink:
+            for iy in range(max(0, cy + y - 1), min(HEIGHT, cy + y + 2)):
+                for ix in range(max(0, cx + x - 1), min(WIDTH, cx + x + 2)):
+                    blocked_pixels[ix, iy] = 255
+        placements.append((label, cx, cy, anchor_x, anchor_y, ink, width, height))
+
+    text_mask = Image.new("L", image.size)
+    text_pixels = text_mask.load()
+    for label, cx, cy, anchor_x, anchor_y, ink, width, height in placements:
+        for x, y in ink:
+            text_pixels[cx + x, cy + y] = 255
+    text_gap = text_mask.filter(ImageFilter.MaxFilter(3))
+    draw = ImageDraw.Draw(image)
+    bounds = []
+    for label, cx, cy, anchor_x, anchor_y, ink, width, height in placements:
+        nearest_x, nearest_y = min(
+            ((cx + x, cy + y) for x, y in ink),
+            key=lambda pixel: (pixel[0] - anchor_x) ** 2 + (pixel[1] - anchor_y) ** 2,
+        )
+        if leaders and (nearest_x - anchor_x) ** 2 + (nearest_y - anchor_y) ** 2 > 49:
+            leader = Image.new("1", image.size)
+            ImageDraw.Draw(leader).line((anchor_x, anchor_y, nearest_x, nearest_y), fill=1)
+            for y in range(max(0, min(anchor_y, nearest_y)), min(HEIGHT, max(anchor_y, nearest_y) + 1)):
+                for x in range(max(0, min(anchor_x, nearest_x)), min(WIDTH, max(anchor_x, nearest_x) + 1)):
+                    if leader.getpixel((x, y)) and not route_mask.getpixel((x, y)) and not text_gap.getpixel((x, y)):
+                        draw.point((x, y), fill=7)
+        for x, y in ink:
+            draw.point((cx + x, cy + y), fill=1)
+        bounds.append([cx, cy, cx + width, cy + height])
+    return bounds
+
+def tracked_label(label, font):
+    ascent, descent = font.getmetrics()
+    height = ascent + descent
+    result = Image.new("1", (math.ceil(font.getlength(label)) + 5 * len(label), height))
+    pixels = result.load()
+    right = -1
+    previous_start = 0
+    word_gap = False
+    for character in label:
+        if character.isspace():
+            word_gap = True
+            continue
+        bounds = font.getbbox(character, anchor="ls")
+        if character == "✈":
+            large = ImageFont.truetype(font.path, 72)
+            plane = Image.new("L", (100, 100))
+            ImageDraw.Draw(plane).text((2, 2), character, font=large, fill=255, anchor="lt")
+            plane = plane.crop(plane.getbbox()).rotate(45, expand=True, resample=Image.Resampling.BICUBIC)
+            plane = plane.crop(plane.getbbox())
+            cap_height = font.getbbox("H", anchor="ls")[3] - font.getbbox("H", anchor="ls")[1]
+            plane.thumbnail((cap_height, cap_height), Image.Resampling.LANCZOS)
+            plane = plane.point(lambda value: 255 if value >= 90 else 0).convert("1")
+            glyph = Image.new("1", (plane.width, height))
+            glyph.paste(plane, (0, ascent - cap_height + (cap_height - plane.height) // 2))
+        else:
+            glyph = Image.new("1", (max(1, bounds[2] - bounds[0]), height))
+            ImageDraw.Draw(glyph).text((-bounds[0], ascent), character, font=font, fill=1, anchor="ls")
+        ink_bounds = glyph.getbbox()
+        if ink_bounds is None:
+            continue
+        glyph = glyph.crop((ink_bounds[0], 0, ink_bounds[2], height))
+        ink = [(x, y) for y in range(height) for x in range(glyph.width) if glyph.getpixel((x, y))]
+        if right < 0:
+            start = 0
+        elif word_gap:
+            start = right + 4
+        else:
+            start = max(previous_start + 1, right - 1)
+            while any(
+                pixels[ix, iy]
+                for x, y in ink
+                for iy in range(max(0, y - 1), min(height, y + 2))
+                for ix in range(max(0, start + x - 1), min(result.width, start + x + 2))
+            ):
+                start += 1
+            start += 1
+        for x, y in ink:
+            pixels[start + x, y] = 1
+        previous_start = start
+        right = max(right, start + glyph.width - 1)
+        word_gap = False
+    return result.crop(result.getbbox())
+
+def focused_label_plane(label, rect, side, image, font, max_shift=48):
+    glyph = tracked_label(label, font)
+    bold = Image.new("1", (glyph.width + 1, glyph.height))
+    bold_pixels = bold.load()
+    for y in range(glyph.height):
+        for x in range(glyph.width):
+            if glyph.getpixel((x, y)):
+                bold_pixels[x, y] = 1
+                bold_pixels[x + 1, y] = 1
+    old_width, old_height = rect[2] - rect[0], rect[3] - rect[1]
+    top = rect[1] + (old_height - bold.height) // 2
+    best = None
+    if side == "L":
+        base_left, base_top = rect[2] - bold.width, top
+    elif side == "R":
+        base_left, base_top = rect[0], top
+    elif side == "T":
+        base_left, base_top = rect[0] - (bold.width - old_width) // 2, rect[1]
+    else:
+        base_left, base_top = rect[0] - (bold.width - old_width) // 2, rect[1]
+    offsets = [(0, 0)]
+    for distance in range(1, max_shift + 1):
+        ring = []
+        for dx in range(-distance, distance + 1):
+            dy = distance - abs(dx)
+            ring.append((dx, dy))
+            if dy:
+                ring.append((dx, -dy))
+        ring.sort(key=lambda offset: abs(offset[1]))
+        offsets.extend(ring)
+    for dx, dy in offsets:
+        left, candidate_top = base_left + dx, base_top + dy
+        if left < 1 or candidate_top < 1 or left + bold.width >= WIDTH - 1 or candidate_top + bold.height >= HEIGHT - 1:
+            continue
+        collision = False
+        for y in range(bold.height):
+            for x in range(bold.width):
+                if not bold.getpixel((x, y)):
+                    continue
+                px, py = left + x, candidate_top + y
+                color = image.getpixel((px, py))
+                if color >= 2 or (color == 1 and not (rect[0] <= px < rect[2] and rect[1] <= py < rect[3])):
+                    collision = True
+                    break
+            if collision:
+                break
+        if not collision:
+            best = (left, candidate_top)
+            break
+        if best is not None:
+            break
+    if best is None:
+        raise ValueError(f"No collision-free focused label for {label}")
+    focus = Image.new("P", (WIDTH, HEIGHT), 0)
+    focus.putpalette([c for p in PALETTE for c in p] + [0] * ((256 - len(PALETTE)) * 3))
+    focus.paste(1, (best[0], best[1], best[0] + bold.width, best[1] + bold.height), bold)
+    return encode(focus)[0]
+
 def color_index(rgb):
     r, g, b = rgb
     h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
@@ -212,10 +396,17 @@ def make_tile(source, box, codes, font, overview=False, horizontal_anchors=None,
             continue
         radius = (2 if transfer else 1) if overview else (3 if transfer else 2)
         markers[code]=(px-radius-1,py-radius-1,px+radius+2,py+radius+2)
+    all_positions = {}
+    for code, (_, x, y, _, _) in STATIONS.items():
+        all_positions[code] = list(point(x, y))
 
     route_pixels = image.copy()
     occupied = []
     labels = []
+    label_order = []
+    label_rects = {}
+    label_texts = {}
+    label_sides = {}
     for code in codes:
         if code not in positions:
             continue
@@ -244,8 +435,12 @@ def make_tile(source, box, codes, font, overview=False, horizontal_anchors=None,
             if cx < 0 or cy < 0 or cx + w >= WIDTH or cy + h >= HEIGHT:
                 raise ValueError(f"Horizontal label does not fit: {label}")
             labels.append((label, cx, cy, anchor_x, anchor_y, (cx, cy, cx + w, cy + h)))
+            label_order.append(code)
+            label_rects[code] = [cx, cy, cx + w, cy + h]
+            label_texts[code] = label
+            label_sides[code] = "L"
             continue
-        if not overview:
+        if not overview and region_name != "Journey":
             daytime, evening, side, shift = REGIONAL_LABEL_ANCHORS[code]
             if region_name == "Lamorinda" and code in ("903409", "903509"):
                 side, shift = "L", -3
@@ -274,6 +469,10 @@ def make_tile(source, box, codes, font, overview=False, horizontal_anchors=None,
             cx = max(0, min(WIDTH - w - 1, cx))
             cy = max(0, min(HEIGHT - h - 1, cy))
             labels.append((label, cx, cy, anchor_x, anchor_y, (cx, cy, cx + w, cy + h)))
+            label_order.append(code)
+            label_rects[code] = [cx, cy, cx + w, cy + h]
+            label_texts[code] = label
+            label_sides[code] = side
             continue
         candidates=[]
         for direction in (side,"L","R","T","B"):
@@ -290,14 +489,18 @@ def make_tile(source, box, codes, font, overview=False, horizontal_anchors=None,
                         continue
                     overlap=sum(1 for value in route_pixels.crop(rect).getdata() if value)
                     score=overlap*8+gap+abs(offset)*1.5+(0 if direction==side else 10)
-                    candidates.append((score,cx,cy,rect))
+                    candidates.append((score,cx,cy,rect,direction))
         if not candidates:
             continue
-        _,cx,cy,rect=min(candidates)
+        _,cx,cy,rect,direction=min(candidates)
         occupied.append(rect)
         labels.append((label,cx,cy,px,py,rect))
+        label_order.append(code)
+        label_rects[code] = [cx, cy, rect[2], rect[3]]
+        label_texts[code] = label
+        label_sides[code] = direction
     if horizontal_anchors:
-        for label, cx, cy, _, _, rect in labels:
+        for code, (label, cx, cy, _, _, rect) in zip(label_order, labels):
             original = Image.new("1", (rect[2] - rect[0] + 2, rect[3] - rect[1] + 2))
             ImageDraw.Draw(original).text((0, 0), label, font=font, fill=1, anchor="lt")
             bounds = original.getbbox()
@@ -305,19 +508,70 @@ def make_tile(source, box, codes, font, overview=False, horizontal_anchors=None,
             left = cx + bounds[2] - glyph.width
             top = cy + bounds[1]
             image.paste(1, (left, top, left + glyph.width, top + glyph.height), glyph)
+            label_rects[code] = [left, top, left + glyph.width, top + glyph.height]
     else:
-        place_labels(image, route_pixels, labels, font, leaders=region_name == "Dublin")
-    return image,positions
+        rendered_bounds = place_bart_labels(image, route_pixels, labels, font, leaders=region_name == "Dublin")
+        for code, rect in zip(label_order, rendered_bounds):
+            label_rects[code] = rect
+    focused_labels = {}
+    for code, label in label_texts.items():
+        focused_labels[code] = focused_label_plane(label, label_rects[code], label_sides[code],
+            image, font, 0 if horizontal_anchors else 48)
+    return image,positions,label_rects,all_positions,focused_labels
+
+def journey_patterns(path):
+    text = path.read_text()
+    match = re.fullmatch(r"\s*module\.exports\s*=\s*(.*);\s*", text, re.S)
+    if not match:
+        raise ValueError(f"Not a generated BART journey-data module: {path}")
+    data = json.loads(match.group(1))
+    return data["patterns"]
+
+def journey_box(codes):
+    xs = [STATIONS[code][1] for code in codes]
+    ys = [STATIONS[code][2] for code in codes]
+    left, right = min(xs) - 34, max(xs) + 34
+    top, bottom = min(ys) - 30, max(ys) + 30
+    aspect = WIDTH / HEIGHT
+    if (right - left) / (bottom - top) < aspect:
+        height = (bottom - top)
+        width = height * aspect
+        center = (left + right) / 2
+        left, right = center - width / 2, center + width / 2
+    else:
+        width = right - left
+        height = width / aspect
+        center = (top + bottom) / 2
+        top, bottom = center - height / 2, center + height / 2
+    width, height = right - left, bottom - top
+    left = max(0, min(1000 - width, left))
+    top = max(0, min(960 - height, top))
+    return (left, top, left + width, top + height)
+
+def supplement_specs(patterns, base_pages):
+    covered = [set(page[3]) for page in base_pages]
+    specs = {}
+    for pattern in patterns:
+        codes = [code for code in pattern if code in STATIONS]
+        for index in range(len(codes)):
+            triplet = codes[max(0, index - 1):min(len(codes), index + 2)]
+            if len(triplet) < 2 or any(set(triplet).issubset(page) for page in covered):
+                continue
+            key = tuple(sorted(triplet))
+            specs[key] = triplet
+    return sorted(specs.values(), key=lambda codes: tuple(sorted(codes)))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--output", type=Path, default=Path("src/pkjs/bartMapData.js"))
     parser.add_argument("--preview", type=Path)
+    parser.add_argument("--journey-data", type=Path, default=Path("src/pkjs/bartJourneyData.js"))
     parser.add_argument("--font", default="/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
     args = parser.parse_args()
     font = ImageFont.truetype(args.font, 11)
     data = []
+    patterns = journey_patterns(args.journey_data) if args.journey_data.exists() else []
     previews = [Image.new("RGB", (WIDTH*3, (HEIGHT+16)*4), "white") for _ in range(2)]
     for period, filename in enumerate(("Daytime","Evening")):
         with ZipFile(args.archive) as archive:
@@ -325,16 +579,30 @@ def main():
         pages = []
         regions = [("System map",(0,35,1000,960),list(STATIONS))]+REGIONS
         for index,(name,box,codes) in enumerate(regions):
-            tile, positions = make_tile(source, box, codes, font, index == 0,
+            tile, positions, label_rects, all_positions, focused_labels = make_tile(source, box, codes, font, index == 0,
                                          SF_LABEL_ANCHORS[period] if name == "San Francisco" else None, period, name)
             encoded=encode(tile)
             if max(map(len, encoded)) > 1900:
                 raise ValueError(f"{name}: color plane exceeds the 1900-character budget")
-            pages.append([name,encoded,positions])
+            pages.append([name,encoded,positions,label_rects,all_positions,focused_labels])
             print(filename, name, max(map(len, encoded)))
             x,y=(index%3)*WIDTH,(index//3)*(HEIGHT+16)
             previews[period].paste(tile.convert("RGB"),(x,y+16))
             ImageDraw.Draw(previews[period]).text((x+3,y+1),name,font=font,fill="black")
+        base_pages = list(pages)
+        supplements = supplement_specs(patterns, base_pages)
+        for supplement_index, codes in enumerate(supplements):
+            name = "Journey " + str(supplement_index + 1)
+            box = journey_box(codes)
+            tile, positions, label_rects, all_positions, focused_labels = make_tile(
+                source, box, codes, font, period=period, region_name="Journey")
+            encoded = encode(tile)
+            if max(map(len, encoded)) > 1900:
+                raise ValueError(f"{name}: color plane exceeds the 1900-character budget")
+            pages.append([name, encoded, positions, label_rects, all_positions, focused_labels])
+            if len(label_rects) != len(codes):
+                raise ValueError(f"{name}: did not place every journey stop label")
+            print(filename, name, ",".join(codes), max(map(len, encoded)))
         data.append(pages)
     formatted = ",\n".join("  [\n" + ",\n".join("    " + json.dumps(page,separators=(",",":")) for page in period) + "\n  ]" for period in data)
     args.output.write_text("module.exports = [\n"+formatted+"\n];\n")

@@ -14,6 +14,38 @@ window, the row is dimmed and labeled “no arrivals.” The 135-minute rule
 covers Caltrain, HCC, FCC, and route 251 at two SamTrans stops; BART and Muni
 have no schedule fallback in this app.
 
+## BART journey tracking
+
+BART journey tracking uses the official static GTFS trip and stop times bundled
+in `src/pkjs/bartJourneyData.js`. The snapshot combines BART's feed through
+January 10, 2027 (`google_transit_20260810-20270108_v06.zip`) and the feed
+effective January 11, 2027 (downloaded from `google_transit.zip`). The service
+calendar and calendar-date exceptions are kept for both feeds, including the
+three active Sunday service IDs on January 10. Refresh this data when the
+effective feed changes; BART's stable ZIP permalink is
+[`google_transit.zip`](https://www.bart.gov/dev/schedules/google_transit.zip),
+listed on [BART's GTFS schedules page](https://www.bart.gov/schedules/developers/gtfs).
+Regenerate the compact phone-side module with the feeds in chronological order,
+older first: `python3 scripts/generate-bart-journey-data.py CURRENT.zip NEXT.zip`.
+Route IDs are scoped to their source feed, so each feed retains its own route
+metadata even when IDs repeat across the January 11 service change.
+
+The selected BART prediction's GTFS trip ID is carried as `v`, separate from
+Caltrain's visible train number. If BART omits that ID or it does not match the
+static feed, the tracker matches the selected route, direction, station, and
+time only when exactly one scheduled trip is sufficiently close, and reports
+tracking unavailable when it cannot make that match. The phone passes 511's
+aimed time separately from the displayed schedule comparison, so a late
+prediction can still be matched to the correct scheduled train. The watch
+preserves that time with pinned arrivals. A fresh 511 prediction for
+that same trip adjusts the schedule's delay. Phone GPS can advance progress
+when the fix is recent, accurate, and near the selected line; underground or
+unusable fixes leave schedule and live prediction as the progress source.
+BART's GTFS-RT documentation notes that Antioch's trip IDs do not match the
+static GTFS IDs and that the Oakland Airport Connector has no realtime arrival
+feed, so those cases rely on the timetable where a safe match is available.
+The feed's trip IDs, station times, and service dates are phone-side only.
+
 ## Caltrain
 
 `src/pkjs/transitScheduleData.js` contains the weekday and weekend stop times

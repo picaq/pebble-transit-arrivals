@@ -262,9 +262,11 @@ for artwork attribution and regeneration. Caltrain uses an original map
 based on its official GTFS geometry, station zones and transfer information,
 with seven regional views and the same controls.
 
-**Journey tracking:** on a Caltrain arrivals screen, select an individual train,
+**Journey tracking:** on a Caltrain or BART arrivals screen, select an individual train,
 tap Select to open its route, then hold Select to track it. The next stop and
-progress update every 30 seconds using phone GPS and train timing. Hold Select
+progress update every 30 seconds using phone GPS, live predictions and the
+published timetable. Underground, BART tracking uses available live predictions
+and falls back to the timetable. Hold Select
 again to stop tracking, or Back to leave the map. Tap Select to switch
 between geographic and vertical tracking. Hold Down to choose a destination,
 Up/Down to browse and Select to confirm. The watch shows the estimated arrival

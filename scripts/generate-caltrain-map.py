@@ -126,6 +126,19 @@ def station_keys(positions, children, code, point):
         positions[platform] = point
 
 
+def encode_mask(mask):
+    image = Image.new("P", (WIDTH, HEIGHT), 0)
+    pixels = mask.load()
+    image.putdata([1 if pixels[x, y] else 0 for y in range(HEIGHT) for x in range(WIDTH)])
+    return encode(image)[0]
+
+
+def dot_mask(point, is_transfer, small=False):
+    mask = Image.new("1", (WIDTH, HEIGHT))
+    station_marker(ImageDraw.Draw(mask), point, is_transfer, small=small)
+    return mask
+
+
 def make_overview(parents, children, north, south, font):
     image = canvas()
     draw = ImageDraw.Draw(image)
@@ -165,8 +178,30 @@ def make_overview(parents, children, north, south, font):
         tx = x + 5 if side == "R" else x - w - 5
         ty = y - h // 2
         labels.append((label, tx, ty, x, y, (tx, ty, tx + w, ty + h)))
+    before_labels = image.copy()
     place_labels(image, image.copy(), labels, font)
-    return image, positions
+    label_masks = {code: Image.new("1", (WIDTH, HEIGHT)) for code, _, _ in [
+        ("san_francisco", "San Francisco", "R"), ("place_MLBR", "Millbrae", "L"),
+        ("hillsdale", "Hillsdale", "R"), ("redwood_city", "Redwood City", "L"),
+        ("palo_alto", "Palo Alto", "R"), ("mountain_view", "Mountain View", "L"),
+        ("sj_diridon", "Diridon", "R"), ("gilroy", "Gilroy", "L")
+    ]}
+    label_anchors = [(code, positions[code]) for code in label_masks]
+    masks_pixels = {code: label_masks[code].load() for code in label_masks}
+    for y in range(HEIGHT):
+        for x in range(WIDTH):
+            if image.getpixel((x, y)) == 1 and before_labels.getpixel((x, y)) != 1:
+                code = min(label_anchors, key=lambda item: (x - item[1][0]) ** 2 + (y - item[1][1]) ** 2)[0]
+                masks_pixels[code][x, y] = 1
+    masks = {}
+    for code, _, _, _ in STATIONS:
+        ids = [code] + children[code]
+        marked = code in TRANSFER_IDS or code in ("gilroy", "palo_alto", "redwood_city")
+        dot = encode_mask(dot_mask(positions[code], code in TRANSFER_IDS, small=True)) if marked else ""
+        label = encode_mask(label_masks[code]) if code in label_masks else ""
+        for station_id in ids:
+            masks[station_id] = [label, dot]
+    return image, positions, masks
 
 
 def make_region(stations, parents, children, font, small_font, south_county):
@@ -206,7 +241,8 @@ def make_region(stations, parents, children, font, small_font, south_county):
         station_keys(positions, children, code, point)
     route = image.copy()
     last_zone = None
-    for (code, _, zone, _), point, (label, note), top, height in zip(stations, path, text, tops, heights):
+    label_masks = {}
+    for (code, name, zone, _), point, (label, note), top, height in zip(stations, path, text, tops, heights):
         x, y = point
         rightmost = max(
             (ix for iy in range(max(0, top - 2), min(HEIGHT, top + height + 2))
@@ -217,6 +253,9 @@ def make_region(stations, parents, children, font, small_font, south_county):
         if left + max(label.width, note.width if note else 0) > WIDTH:
             raise ValueError(f"Label exceeds map width: {code}")
         image.paste(1, (left, top, left + label.width, top + label.height), label)
+        label_mask = Image.new("1", (WIDTH, HEIGHT))
+        label_mask.paste(1, (left, top, left + label.width, top + label.height), label)
+        label_masks[code] = label_mask
         if note:
             note_top = top + label.height + 2
             image.paste(7, (left, note_top, left + note.width, note_top + note.height), note)
@@ -228,7 +267,12 @@ def make_region(stations, parents, children, font, small_font, south_county):
     if south_county:
         note = kerned_label("South of Tamien: weekday peak", small_font)
         image.paste(7, (2, HEIGHT - note.height - 2, 2 + note.width, HEIGHT - 2), note)
-    return image, positions
+    masks = {}
+    for (code, _, _, _), point in zip(stations, path):
+        pair = [encode_mask(label_masks[code]), encode_mask(dot_mask(point, code in TRANSFER_IDS))]
+        for station_id in [code] + children[code]:
+            masks[station_id] = pair
+    return image, positions, masks
 
 
 def main():
@@ -246,11 +290,11 @@ def main():
         tiles.append((name, *make_region(STATIONS[start:end], parents, children, font, small_font, start == 25)))
     preview = Image.new("RGB", (WIDTH * 2, (HEIGHT + 20) * 4), "white")
     pages = []
-    for index, (name, tile, markers) in enumerate(tiles):
+    for index, (name, tile, markers, masks) in enumerate(tiles):
         planes = encode(tile)
         if max(map(len, planes)) > 1900:
             raise ValueError(f"Color plane exceeds the 1900-character budget: {name}")
-        pages.append([name, planes, markers])
+        pages.append([name, planes, markers, masks])
         x, y = (index % 2) * WIDTH, (index // 2) * (HEIGHT + 20)
         preview.paste(tile.convert("RGB"), (x, y + 20))
         ImageDraw.Draw(preview).text((x + 3, y + 3), name, fill="black", font=font)

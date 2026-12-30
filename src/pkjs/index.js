@@ -412,7 +412,7 @@ var journeyLiveAt = 0;
 function journeyFrameKey(req) {
   var values = {};
   Object.keys(req).forEach(function (key) {
-    if (key !== "id" && key !== "layer") values[key] = req[key];
+    if (key !== "id" && key !== "layer" && key !== "p") values[key] = req[key];
   });
   return JSON.stringify(values);
 }
@@ -428,7 +428,9 @@ function journeyFramePackets(req, fix) {
   for (;;) {
     if (layer) base.layer = layer;
     else delete base.layer;
-    var map = require("./transitJourney").getJourney(base, fix, journeyFrameTime);
+    var journeys = require("./transitJourney");
+    var map = base.a === "BA" ? journeys.getBartJourney(base, fix, journeyFrameTime) :
+      journeys.getJourney(base, fix, journeyFrameTime);
     packets.push(map);
     if (!map.tile || !map.next) break;
     layer = map.next;
@@ -486,7 +488,7 @@ function respondJourney(req, settings, fix) {
       Date.now() - journeyLiveAt < 120000) return;
   journeyLivePending = true;
   journeyLiveAt = Date.now();
-  transit.getArrivals("CT", nextCode, settings.apiKey, 10, function () {
+  transit.getArrivals(req.a, nextCode, settings.apiKey, 10, function () {
     journeyLivePending = false;
   }, settings.agencies);
 }
@@ -1277,7 +1279,7 @@ function agencyOptions(settings) {
 function handleRequest(req) {
   var settings = loadSettings();
   if (req.cmd === "map") {
-    if (req.track && req.a === "CT" && req.c && req.t) {
+    if (req.track && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l))) {
       if (req.layer) return respondJourney(req, settings, journeyFix);
       return locateJourney(req, function (fix) { respondJourney(req, settings, fix); });
     }

@@ -957,7 +957,7 @@ function anyArrivalsCache(cacheKey) {
   return disk;
 }
 
-function serveArrivals(list, asof) {
+function serveArrivals(list, asof, agency) {
   var now = Date.now();
   var out = [];
   for (var i = 0; i < list.length; i++) {
@@ -971,8 +971,10 @@ function serveArrivals(list, asof) {
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
     if (list[i].s) a.s = 1;
     if (list[i].t) a.t = list[i].t;
+    if (list[i].v) a.v = list[i].v;
     if (list[i].h) a.h = list[i].h;
     if (list[i].q) a.q = list[i].q;
+    if (agency === "BA" && list[i].scheduledWhen) a.u = list[i].scheduledWhen;
     out.push(a);
   }
   out.sort(function (a, b) { return a.min - b.min; });
@@ -1030,7 +1032,7 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       upcoming = schedule.supplementArrivals(upcoming,
         schedule.getArrivals(agency, stopCode, now, MAX_ARRIVALS), limit);
     }
-    return serveArrivals(upcoming, asof).slice(0, limit);
+    return serveArrivals(upcoming, asof, agency).slice(0, limit);
   }
   // Reuse the cache only if it holds at least as many as now requested (a
   // "load more" asks for more than the last fetch stored).
@@ -1153,6 +1155,16 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
           if (reliable && Math.abs(scheduleMs - whenMs) > 120000) {
             entry.q = scheduleMs;
           }
+        }
+      }
+      if (agency === "BA") {
+        var bartTripRef = mvj.FramedVehicleJourneyRef;
+        if (Array.isArray(bartTripRef)) bartTripRef = bartTripRef[0];
+        var bartTripId = bartTripRef && typeof bartTripRef === "object"
+          ? bartTripRef.DatedVehicleJourneyRef : bartTripRef;
+        if (Array.isArray(bartTripId)) bartTripId = bartTripId[0];
+        if (bartTripId !== undefined && bartTripId !== null && String(bartTripId)) {
+          entry.v = String(bartTripId);
         }
       }
       if (agency === "SM" && reliable) {
