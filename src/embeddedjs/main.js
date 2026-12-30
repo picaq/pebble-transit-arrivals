@@ -346,6 +346,8 @@ const MAP_TILE_W = 192;
 const MAP_TILE_H = 160;
 const MAP_TILE_COLORS = [WHITE, BLACK, LINE_COLOR_CODES.r, LINE_COLOR_CODES.o,
   LINE_COLOR_CODES.y, LINE_COLOR_CODES.g, LINE_COLOR_CODES.b, GRAY];
+const MAP_TILE_COLORS_DIM = [WHITE, BLACK, LINE_COLOR_CODES_DIM.r, LINE_COLOR_CODES_DIM.o,
+  LINE_COLOR_CODES_DIM.y, LINE_COLOR_CODES_DIM.g, LINE_COLOR_CODES_DIM.b, GRAY];
 const MAP_ROW_H = 24;
 const VISIBLE_MAP_ROWS = Math.floor((render.height - HEADER_H - 18) / MAP_ROW_H);
 const AGENCY_ROW_H = 26;
@@ -1552,7 +1554,9 @@ function paintMapPlane(data, bytes) {
   const left = (render.width - MAP_TILE_W) >> 1;
   const top = HEADER_H + Math.max(0, (render.height - HEADER_H - 18 - MAP_TILE_H) >> 1);
   render.begin(0, HEADER_H, render.width, render.height - HEADER_H - 18);
-  render.drawMonochrome(state.mapBitmap, data.color === 0 || (data.a === "CT" && data.color === 2) ? (AGENCY_COLORS[data.a] || BLACK) : MAP_TILE_COLORS[data.color], undefined, left, top);
+  const color = data.clear ? WHITE : data.color === 0 || (data.a === "CT" && data.color === 2) ? (AGENCY_COLORS[data.a] || BLACK) :
+    data.dim && !data.bright && data.color !== data.selectedColor ? MAP_TILE_COLORS_DIM[data.color] : MAP_TILE_COLORS[data.color];
+  render.drawMonochrome(state.mapBitmap, color, undefined, left, top);
   if (!data.next && data.marker) {
     const x = left + data.marker[0] - 5;
     const y = top + data.marker[1] - 5;
@@ -1562,6 +1566,13 @@ function paintMapPlane(data, bytes) {
     render.fillRectangle(ACCENT, x + 9, y, 2, 11);
   }
   render.end();
+}
+
+function prepareMapLabel(data) {
+  const index = data.selected - data.start;
+  if (!data.rows || index < 0 || index >= data.rows.length) return;
+  data.selectedGlyphs = Array.from(data.rows[index]);
+  data.selectedAdvances = data.selectedGlyphs.map(glyph => render.getTextWidth(glyph, fontRow) - 1);
 }
 
 function drawMap() {
@@ -1586,12 +1597,20 @@ function drawMap() {
     const y = HEADER_H + i * MAP_ROW_H;
     const absolute = data.start + index;
     const marked = absolute === data.selected;
+    const skipped = !!(data.skip & (1 << index));
     if (absolute > 0) render.fillRectangle(color, 15, y, 2, 12);
     if (absolute + 1 < data.total) render.fillRectangle(color, 15, y + 12, 2, 12);
-    drawCircleMarker(color, 16, y + 5, marked);
-    render.drawText(data.rows[index], marked ? fontRow : fontSub, data.tracking && absolute < data.selected ? GRAY : BLACK, 29, y + (marked ? 2 : 4));
+    drawCircleMarker(skipped ? GRAY : color, 16, y + 5, marked);
+    const textColor = skipped || (data.tracking && absolute < data.selected) ? GRAY : BLACK;
+    if (marked && data.selectedGlyphs) {
+      let x = 29;
+      for (let j = 0; j < data.selectedGlyphs.length; j++) {
+        render.drawText(data.selectedGlyphs[j], fontRow, textColor, x, y + 2);
+        x += data.selectedAdvances[j];
+      }
+    } else render.drawText(data.rows[index], marked ? fontRow : fontSub, textColor, 29, y + (marked ? 2 : 4));
   }
-  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : !data.tracking && state.mapReq.a === "CT" && state.mapReq.t ? "Hold Sel: track train" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
+  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : !data.tracking && canTrack(state.mapReq) ? "Hold Sel: track train" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
 }
 
 function fetchMap(offset, targetTop) {
@@ -1599,7 +1618,7 @@ function fetchMap(offset, targetTop) {
   const req = state.mapReq;
   req.layer = 0;
   if (offset !== undefined) req.o = offset;
-  const storageKey = "routeMap.v2";
+  const storageKey = "routeMap.v3";
   const key = req.c && !req.track ? JSON.stringify([req.a, req.c, req.l, req.dest, req.t, req.o,
     new Date(req.scheduledAt || req.at).getHours() < 12 ? 0 : 1]) : "";
   state.mapPending = true;
@@ -1608,6 +1627,7 @@ function fetchMap(offset, targetTop) {
     const saved = key ? JSON.parse(localStorage.getItem(storageKey) || "null") : null;
     if (saved && saved.key === key) {
       state.mapData = saved.data;
+      prepareMapLabel(saved.data);
       state.mapSaved = true;
       state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - saved.data.start);
     }
@@ -1648,6 +1668,7 @@ function fetchMap(offset, targetTop) {
       if (!resp.tracking) {
         try { localStorage.setItem(storageKey, JSON.stringify({ key: key, data: resp })); } catch (e) {}
       }
+      prepareMapLabel(resp);
     }
     if (resp.alert) {
       req.alert = resp.alert;
@@ -1663,6 +1684,7 @@ function fetchMap(offset, targetTop) {
 }
 
 function openMap() {
+  if (state.arrivalsPending || state.nearbyPending) return;
   const parent = state.mode;
   let req;
   if (parent === MODE_AGENCIES) {
@@ -1679,8 +1701,10 @@ function openMap() {
       req.l = arrival.line;
       req.dest = arrival.dest;
       req.t = arrival.t;
+      req.v = arrival.v;
       req.at = arrival.whenMs;
-      req.scheduledAt = arrival.q;
+      req.asof = state.arrivalsAt;
+      req.scheduledAt = arrival.u || arrival.q;
       req.s = arrival.s;
       req.k = arrival.k;
     }
@@ -1709,9 +1733,13 @@ function refreshJourney() {
   fetchMap();
 }
 
+function canTrack(req) {
+  return req && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l));
+}
+
 function toggleJourney() {
   const req = state.mapReq;
-  if (state.mode !== MODE_MAP || !req || req.a !== "CT" || !req.c || !req.t || state.mapPending) return;
+  if (state.mode !== MODE_MAP || state.mapPending || !canTrack(req)) return;
   stopRefreshTimer();
   req.track = req.track ? 0 : 1;
   state.mapPixels = state.mapBitmap = null;
@@ -1734,31 +1762,28 @@ function closeMap() {
     req.geo = req.pick ? req.geo : 0;
     req.pick = 0;
     state.mapData = null;
-    if (!req.geo) { state.mapBitmap = null; state.mapPixels = null; }
-    state.mapPending = false;
+    if (!req.geo) { state.mapBitmap = state.mapPixels = null; }
     fetchMap();
     state.refreshTimer = Timer.repeat(refreshJourney, 30000);
     return;
   }
   if (req && !req.c && req.p) {
-    state.mapReq = { cmd: "map", a: req.a, m: req.m, p: 0, pattern: req.pattern, selected: req.selected };
-    state.mapPending = false;
+    if (state.mapPending) return;
+    req.p = 0;
     fetchMap();
     return;
   }
   if (req && !req.c && state.mapRouteReq) {
     state.mapReq = state.mapRouteReq;
     state.mapData = null;
-    state.mapBitmap = null;
-    state.mapPixels = null;
+    state.mapBitmap = state.mapPixels = null;
     state.mapPending = false;
     state.mapSaved = false;
     fetchMap();
     return;
   }
   state.mapData = null;
-  state.mapBitmap = null;
-  state.mapPixels = null;
+  state.mapBitmap = state.mapPixels = null;
   state.mapReq = null;
   state.mapRouteReq = null;
   state.mapPending = false;
@@ -1791,7 +1816,7 @@ function mapButton(type) {
   if (req.track && type === "select") {
     req.geo = req.geo ? 0 : 1;
     state.mapData = null;
-    if (!req.geo) { state.mapBitmap = null; state.mapPixels = null; }
+    if (!req.geo) { state.mapBitmap = state.mapPixels = null; }
     fetchMap();
     return;
   }
@@ -1801,11 +1826,11 @@ function mapButton(type) {
     if (!page && type === "select") page = data.zoom;
     else if (page && type === "down") page = page % (data.pages - 1) + 1;
     else if (page && type === "up") page = page > 1 ? page - 1 : data.pages - 1;
-    if (state.mapReq.pattern !== undefined && data.page &&
+    if (req.pattern !== undefined && data.page &&
         ((type === "up" && data.page === 1) || (type === "down" && data.page === data.pages - 1))) return;
     if (page === data.page || Date.now() - state.mapTapAt < 350) return;
     state.mapTapAt = Date.now();
-    state.mapReq.p = page;
+    req.p = page;
     fetchMap();
     return;
   }
@@ -1813,7 +1838,8 @@ function mapButton(type) {
     stopRefreshTimer();
     if (state.mapRouteReq) state.mapRouteReq.track = 0;
     const route = state.mapRouteReq;
-    state.mapReq = { cmd: "map", a: data.a, m: route.c, pattern: data.pattern, selected: data.selected };
+    state.mapReq = { cmd: "map", a: data.a, m: route.c, pattern: data.pattern,
+      selected: data.selected, l: route.l, k: route.k, dest: route.dest, v: route.v, t: route.t };
     state.mapSaved = false;
     fetchMap();
   } else if (type === "up" || type === "down") {
@@ -1994,7 +2020,7 @@ new Button({
         exitApp();
       }
     } else if (state.mode === MODE_MAP) {
-      if (type === "select" && state.mapReq && state.mapReq.a === "CT" && state.mapReq.c && state.mapReq.t) {
+      if (type === "select" && canTrack(state.mapReq)) {
         if (!state.selTimer && !state.mapPending) state.selTimer = Timer.set(() => {
           state.selTimer = null;
           toggleJourney();
@@ -2003,10 +2029,10 @@ new Button({
         if (!state.downTimer && !state.mapPending && state.mapData) state.downTimer = Timer.set(() => {
           state.downTimer = null;
           const req = state.mapReq;
-          req.pick = (req.d === undefined ? state.mapData.selected : req.d) + 1;
+          req.pick = (req.d === undefined ?
+            (state.mapData.pickIndex === undefined ? state.mapData.selected : state.mapData.pickIndex) : req.d) + 1;
           state.mapData = null;
-          state.mapBitmap = null;
-          state.mapPixels = null;
+          state.mapBitmap = state.mapPixels = null;
           fetchMap();
         }, LONGPRESS_MS);
       } else if (type !== "back") mapButton(type);

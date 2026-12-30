@@ -2,6 +2,7 @@ var mapTile = require("./mapTile");
 var maps = require("./transitMapData");
 var schedule = require("./transitSchedule");
 var transit511 = require("./transit511");
+var bartJourneyData = require("./bartJourneyData");
 var PAGE_SIZE = 10;
 var GRID_SIZE = 64;
 
@@ -47,13 +48,20 @@ function shuttleRuns(agency) {
   return runs;
 }
 
-function routePage(title, agency, names, index, offset, footer) {
+function routePage(title, agency, names, index, offset, footer, skipped) {
   var start = offset === undefined ? Math.max(0, index - 1) : Math.max(0, Number(offset) || 0);
   start = Math.min(start, Math.max(0, names.length - 1));
+  var rows = names.slice(start, start + PAGE_SIZE).map(shortName);
+  var skip = 0;
+  if (skipped) {
+    for (var i = 0; i < rows.length; i++) {
+      if (skipped[start + i]) skip |= 1 << i;
+    }
+  }
   return {
     type: "map", a: agency, title: title.slice(0, 25),
     start: start, total: names.length, selected: index,
-    rows: names.slice(start, start + PAGE_SIZE).map(shortName),
+    rows: rows, skip: skip || undefined,
     footer: String(footer || "Route pattern").slice(0, 27)
   };
 }
@@ -123,9 +131,20 @@ function staticRoute(agency, code, req) {
   if (!best || (!direction && !best.exact && bestScore < 10000 &&
       Object.keys(possibleDirections).length > 1)) return null;
   var names = best.codes.map(function (id) { return data.names[id] || id; });
+  var skipped = null;
+  if (best.exact && agency === "CT") {
+    var fullCodes = require("./transitJourney").visualCodes({
+      direction: best.pattern[1], codes: best.codes
+    }, best.codes[0]);
+    var served = {};
+    best.codes.forEach(function (id) { served[id] = 1; });
+    names = fullCodes.map(function (id) { return data.names[id] || id; });
+    skipped = fullCodes.map(function (id) { return !served[id]; });
+    best.index = fullCodes.indexOf(code);
+  }
   var title = req.l + (best.pattern[1] ? " · " + best.pattern[1] : "");
   if (best.exact) title = req.t + " · " + best.pattern[0];
-  var page = routePage(title, agency, names, best.index, req.o, best.pattern[2]);
+  var page = routePage(title, agency, names, best.index, req.o, best.pattern[2], skipped);
   if (best.pattern[5]) page.pattern = data.patterns.indexOf(best.pattern);
   return page;
 }
@@ -188,11 +207,58 @@ function rasterPaths(paths) {
   return result;
 }
 
-function railMap(req) {
+function bartRouteSequence(req, station) {
+  var origin = String(req.m || "");
+  var directionMatch = /-([NS])$/.exec(origin) || /-([NS])$/i.exec(String(req.l || ""));
+  var direction = directionMatch ? directionMatch[1].toUpperCase() : "";
+  var line = String(req.l || "").replace(/-[NS]$/i, "").toLowerCase();
+  if (!line || !direction) return null;
+  var destination = normalize(req.dest);
+  var routeIndexes = [];
+  bartJourneyData.routes.forEach(function (route, index) {
+    if (route[0].toLowerCase() !== line || route[1] !== direction) return;
+    if (destination && normalize(route[2]).indexOf(destination) < 0) return;
+    routeIndexes.push(index);
+  });
+  if (!routeIndexes.length && destination) {
+    bartJourneyData.routes.forEach(function (route, index) {
+      if (route[0].toLowerCase() === line && route[1] === direction) routeIndexes.push(index);
+    });
+  }
+  var wantedTrip = req.v === undefined ? "" : String(req.v);
+  var best = null;
+  for (var i = 0; i < bartJourneyData.trips.length; i++) {
+    var trip = bartJourneyData.trips[i];
+    if (routeIndexes.indexOf(trip[1]) < 0) continue;
+    var codes = bartJourneyData.patterns[trip[3]];
+    var stopIndex = codes.indexOf(station);
+    if (stopIndex < 0) continue;
+    if (wantedTrip && String(trip[0]) === wantedTrip) return { codes: codes, stopIndex: stopIndex };
+    if (!best) best = { codes: codes, stopIndex: stopIndex };
+  }
+  return best;
+}
+
+function caltrainSkippedCodes(trainNo, station) {
+  var data = maps.CT;
+  var patternIndex = data && data.trains && data.trains[String(trainNo)];
+  var pattern = patternIndex === undefined ? null : data.patterns[patternIndex];
+  if (!pattern) return [];
+  var codes = pattern[4].split(",");
+  var visual = require("./transitJourney").visualCodes({ direction: pattern[1], codes: codes }, codes[0]);
+  var served = {};
+  codes.forEach(function (code) { served[code] = 1; });
+  return visual.filter(function (code) { return !served[code]; });
+}
+
+function railMap(req, journey) {
   var bart = req.a === "BA";
   var hour = new Date().getHours();
-  var evening = hour >= 21 || hour < 4;
-  var pages = bart ? require("./bartMapData")[evening ? 1 : 0] : require("./caltrainMapData");
+  var clockPeriod = hour >= 21 || hour < 4 ? 1 : 0;
+  var period = bart && (req.mapPeriod === 0 || req.mapPeriod === 1) ? req.mapPeriod : clockPeriod;
+  var evening = period === 1;
+  var pages = bart ? require("./bartMapData")[period] : require("./caltrainMapData");
+  if (bart && !journey && pages.length > 12) pages = pages.slice(0, 12);
   var station = String(req.m || "").replace(/-[NS]$/, "");
   var focus = station || require("./railMapLocation").findNearestStation(req.a, req.lat, req.lon);
   var zoom = bart ? pages.findIndex(function (tile) { return tile[0] === "San Francisco"; }) : 1;
@@ -208,17 +274,184 @@ function railMap(req) {
   var page = req.p === undefined ? zoom : Math.max(0, Math.min(pages.length - 1, Math.floor(Number(req.p) || 0)));
   var tile = pages[page];
   var planes = tile[1];
-  var color = Math.max(1, Math.min(planes.length, Number(req.layer) || 1));
-  while (color < planes.length && !planes[color - 1]) color++;
-  var next = color + 1;
-  while (next <= planes.length && !planes[next - 1]) next++;
+  var station = String(req.m || "").replace(/-[NS]$/, "");
+  var sequence = bart && req.tripCodes ? { codes: req.tripCodes, stopIndex: Number(req.tripIndex) || 0 } :
+    bart && req.l ? bartRouteSequence(req, station) : null;
+  var lineColor = Number(req.lineColor) || 0;
+  if (!(lineColor >= 2 && lineColor <= 6)) lineColor = 0;
+  if (!bart && req.t) {
+    var ctIndex = maps.CT.trains[String(req.t)];
+    var ctPattern = ctIndex === undefined ? null : maps.CT.patterns[ctIndex];
+    if (ctPattern) {
+      var ctCodes = require("./transitJourney").visualCodes({
+        direction: ctPattern[1], codes: ctPattern[4].split(",")
+      }, ctPattern[4].split(",")[0]);
+      var ctStopIndex = ctCodes.indexOf(station);
+      if (ctStopIndex >= 0) sequence = { codes: ctCodes, stopIndex: ctStopIndex };
+      lineColor = 2;
+    }
+  }
+  if (bart && req.l) {
+    lineColor = lineColor || { r: 2, o: 3, y: 4, g: 5, b: 6 }[req.k] || 0;
+    if (!lineColor) {
+      var requestedLine = String(req.l || "").replace(/-[NS]$/i, "").toLowerCase();
+      for (var routeIndex = 0; routeIndex < bartJourneyData.routes.length; routeIndex++) {
+        var routeInfo = bartJourneyData.routes[routeIndex];
+        if (routeInfo[0].toLowerCase() === requestedLine) {
+          lineColor = routeInfo[3];
+          break;
+        }
+      }
+    }
+  }
+  var overlays = [];
+  var position = tile[2][station];
+  var labelRect = tile[3] && tile[3][station];
+  var focusedLabel = tile[5] && tile[5][station];
+  if (!bart && req.t) {
+    var skippedCodes = caltrainSkippedCodes(req.t, station);
+    var labelMasks = [], dotMasks = [];
+    skippedCodes.forEach(function (code) {
+      var masks = tile[3] && tile[3][code];
+      if (!masks) return;
+      if (masks[0]) labelMasks.push(masks[0]);
+      if (masks[1]) dotMasks.push(masks[1]);
+    });
+    var skippedLabels = mapTile.mergePlanes(labelMasks);
+    if (skippedLabels) {
+      overlays.push({ plane: skippedLabels, color: 0, clear: 1 });
+      overlays.push({ plane: skippedLabels, color: 7, priority: true });
+    }
+    var skippedDots = mapTile.mergePlanes(dotMasks);
+    if (skippedDots) overlays.push({ plane: skippedDots, color: 7, priority: true });
+  }
+  if (bart && lineColor && sequence && planes[0]) {
+    var activeTrack = planes[lineColor - 1];
+    var inactiveDots = mapTile.inactiveStationDotPlane(planes[0], tile[2], sequence.codes,
+      tile[3], activeTrack, planes.slice(1, 6), lineColor - 2);
+    if (inactiveDots) overlays.push({ plane: inactiveDots, color: 7, priority: true });
+  }
+  if (lineColor && position && labelRect && focusedLabel) {
+    var clearLabel = mapTile.clearLabelPlane(labelRect);
+    if (clearLabel) overlays.push({ plane: clearLabel, color: 0, clear: 1 });
+    overlays.push({ plane: focusedLabel, color: 1, priority: true });
+  }
+  if (lineColor && position && sequence) {
+    var hasNext = sequence.stopIndex + 1 < sequence.codes.length;
+    var nextIndex = hasNext ? sequence.stopIndex + 1 : sequence.stopIndex - 1;
+    var target = nextIndex >= 0 ? (tile[2][sequence.codes[nextIndex]] ||
+      (tile[4] && tile[4][sequence.codes[nextIndex]])) : null;
+    if (!target) {
+      for (var step = 2; step < sequence.codes.length; step++) {
+        var candidateIndex = sequence.stopIndex + (sequence.stopIndex + 1 < sequence.codes.length ? step : -step);
+        if (candidateIndex < 0 || candidateIndex >= sequence.codes.length) break;
+        target = tile[2][sequence.codes[candidateIndex]] ||
+          (tile[4] && tile[4][sequence.codes[candidateIndex]]);
+        if (target) break;
+      }
+    }
+    if (target) {
+      var arrowCenter = null;
+      var direction = null;
+      var from = req.from && tile[4] && tile[4][String(req.from).replace(/-[NS]$/, "")];
+      var to = req.to && tile[4] && tile[4][String(req.to).replace(/-[NS]$/, "")];
+      var fraction = Number(req.fraction);
+      var trackPlane = lineColor >= 1 && lineColor <= 6 ? planes[lineColor - 1] : null;
+      if (from && to && isFinite(fraction) && trackPlane) {
+        fraction = Math.max(0, Math.min(1, fraction));
+        var projected = [Math.round(from[0] + (to[0] - from[0]) * fraction),
+          Math.round(from[1] + (to[1] - from[1]) * fraction)];
+        arrowCenter = mapTile.nearestTrackPixel(trackPlane, projected, 24);
+        direction = [to[0] - from[0], to[1] - from[1]];
+      } else {
+        arrowCenter = mapTile.stationTrackDot(planes[0], trackPlane, position, target, 14);
+        if (arrowCenter) direction = hasNext ? [target[0] - arrowCenter[0], target[1] - arrowCenter[1]] :
+          [arrowCenter[0] - target[0], arrowCenter[1] - target[1]];
+      }
+      if (arrowCenter && direction && (direction[0] || direction[1])) {
+        var rayTarget = [arrowCenter[0] + direction[0], arrowCenter[1] + direction[1]];
+        var track = trackPlane ? mapTile.nearestTrackPoint(trackPlane, arrowCenter, rayTarget, 12) : null;
+        if (track) direction = [track[0] - arrowCenter[0], track[1] - arrowCenter[1]];
+        var arrowFill = mapTile.directionFillPlane(arrowCenter, direction);
+        var arrowPlane = mapTile.directionOutlinePlane(arrowCenter, direction);
+        if (arrowFill) overlays.push({ plane: arrowFill, color: 0, clear: 1 });
+        if (arrowPlane) overlays.push({ plane: arrowPlane, color: 5, bright: 1 });
+      }
+    }
+  }
+  var layers = [];
+  for (var planeIndex = 0; planeIndex < planes.length; planeIndex++) {
+    if (planes[planeIndex]) layers.push({ plane: planes[planeIndex], color: planeIndex + 1 });
+  }
+  layers = mapTile.compositePlanes(layers.concat(overlays));
+  var layerIndex = Math.max(1, Number(req.layer) || 1) - 1;
+  var current = layers[layerIndex];
+  if (!current) return null;
+  var next = layerIndex + 1 < layers.length ? layerIndex + 2 : 0;
   return {
     type: "map", a: req.a, title: page || !bart ? tile[0] : "BART · " + (evening ? "Evening" : "Daytime"),
-    tile: 1, plane: planes[color - 1], color: color, next: next <= planes.length ? next : 0,
-    page: page, pages: pages.length, zoom: zoom,
-    marker: tile[2][station] || null,
+    tile: 1, plane: current.plane, color: current.color, next: next,
+    page: page, pages: journey ? pages.length : pages.length, zoom: zoom,
+    marker: overlays.some(function (overlay) { return overlay.bright; }) ? null : tile[2][station] || null,
+    dim: bart && !!lineColor, selectedColor: bart && lineColor || undefined, bright: current.bright || undefined,
+    clear: current.clear || undefined,
     footer: page ? "Up/Down · Back out" : "Sel: zoom"
   };
+}
+
+function journeyPage(pages, wanted, station, lineColor, requireTrack) {
+  var bestPage = -1, bestScore = -Infinity;
+  for (var pageIndex = 1; pageIndex < pages.length; pageIndex++) {
+    var tile = pages[pageIndex];
+    var positions = tile[2] || {};
+    var labels = tile[3] || {};
+    var count = wanted.filter(function (code) { return positions[code] && labels[code]; }).length;
+    if (count !== wanted.length) continue;
+    var current = positions[station];
+    if (requireTrack && !mapTile.nearestTrackPixel(tile[1][lineColor - 1], current, 24)) continue;
+    var dx = current[0] - 96, dy = current[1] - 80;
+    var centered = Math.sqrt(dx * dx + dy * dy);
+    var basePage = pageIndex < 12;
+    var score = (basePage ? 1000 : 0) - centered;
+    if (score > bestScore) { bestPage = pageIndex; bestScore = score; }
+  }
+  return bestPage;
+}
+
+function getRailJourneyMap(req) {
+  var pagesByPeriod = require("./bartMapData");
+  var hour = new Date().getHours();
+  var period = (hour >= 21 || hour < 4) ? 1 : 0;
+  var pages = pagesByPeriod[period];
+  var codes = (req.codes || []).map(function (code) { return String(code).replace(/-[NS]$/i, ""); });
+  if (!codes.length) return null;
+  var selected = Math.max(0, Math.min(codes.length - 1, Math.floor(Number(req.selected) || 0)));
+  var wanted = codes.slice(Math.max(0, selected - 1), Math.min(codes.length, selected + 2));
+  var station = codes[selected];
+  var color = Number(req.lineColor) || 0;
+  if (!(color >= 2 && color <= 6)) color = 0;
+  var bestPage = journeyPage(pages, wanted, station, color, false);
+  if (bestPage < 0) return null;
+  if (period === 0 && color === 4 && station === "906409" && selected === codes.length - 1) {
+    var dayTile = pages[bestPage];
+    if (!mapTile.nearestTrackPixel(dayTile[1][color - 1], dayTile[2][station], 24)) {
+      var eveningPage = journeyPage(pagesByPeriod[1], wanted, station, color, true);
+      if (eveningPage >= 0) { period = 1; bestPage = eveningPage; }
+    }
+  }
+  pages = pagesByPeriod[period];
+  var route = req.line || "";
+  var mapReq = {
+    a: "BA", m: station, l: route, k: req.k,
+    p: bestPage, layer: req.layer, tripCodes: codes, tripIndex: selected,
+    lineColor: color, from: req.from, to: req.to, fraction: req.fraction,
+    mapPeriod: period
+  };
+  var map = railMap(mapReq, true);
+  if (!map) return null;
+  map.journey = 1;
+  map.identity = req.identity;
+  return map;
 }
 
 function getMap(req, apiKey, cb) {
@@ -319,4 +552,4 @@ function preload(req, map) {
   preloadTimer = setTimeout(prepare, 0);
 }
 
-module.exports = { getMap: getMap, preload: preload };
+module.exports = { getMap: getMap, getRailJourneyMap: getRailJourneyMap, preload: preload };
