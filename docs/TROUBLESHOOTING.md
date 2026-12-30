@@ -59,7 +59,7 @@ Static build RAM totals and total free heap alone cannot establish safety.
 | FCC Vintage Park AM/PM entries duplicate or disappear | Merge display identity while retaining both physical stop coordinates and querying both IDs. Search HCC/FCC at least 50 km. | `commuteDisplayStops()`, `commuteStopGroup()`, schedule documentation |
 | GPS unavailable or Bluetooth disconnected | Persist the last valid location, list and arrivals fetch time. Distinguish saved times from live; keep offline times counting down, recover on reconnect, and avoid falsely refreshing the age stamp. | `loadFix()`, `tickArrivals()`, `pinned.js`, commits `0a4b969`, `1c8f2fa`, `218836e`, `5951acf`, `4fc57e8` |
 | Pinned stop disappears on exit or offline | Persist the pin and original arrival times, restore the pinned view on launch, and clear it only through the explicit unpin workflow. | `pinned.js`, commits `84c6a0e`, `fa03121`, `fb83801` |
-| HCC/FCC has schedule-only results while service is running | Inspect the RTPI route-stop mapping, HTTP response, and `schedulePrediction` flag during operating hours. The schedule fallback remains valid; successful live RTPI service is still a separate question. | `transitCommute.js`, schedule documentation |
+| HCC/FCC has schedule-only results while service is running | Check phone RTPI counts before fallback. HTTP 403 can indicate a missing map Origin header. HTTP 200 with only `schedulePrediction: true` is scheduled service. | `transitCommute.js`, schedule documentation |
 
 ## What to record after fixing a bug
 

@@ -1610,7 +1610,7 @@ function drawMap() {
       }
     } else render.drawText(data.rows[index], marked ? fontRow : fontSub, textColor, 29, y + (marked ? 2 : 4));
   }
-  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : !data.tracking && canTrack(state.mapReq) ? "Hold Sel: track train" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
+  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : !data.tracking && canTrack(state.mapReq) ? "Hold Sel: track trip" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
 }
 
 function fetchMap(offset, targetTop) {
@@ -1618,7 +1618,7 @@ function fetchMap(offset, targetTop) {
   const req = state.mapReq;
   req.layer = 0;
   if (offset !== undefined) req.o = offset;
-  const storageKey = "routeMap.v3";
+  const storageKey = "routeMap.v4";
   const key = req.c && !req.track ? JSON.stringify([req.a, req.c, req.l, req.dest, req.t, req.o,
     new Date(req.scheduledAt || req.at).getHours() < 12 ? 0 : 1]) : "";
   state.mapPending = true;
@@ -1734,7 +1734,8 @@ function refreshJourney() {
 }
 
 function canTrack(req) {
-  return req && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l));
+  return req && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l) ||
+    ((req.a === "HCC" || req.a === "FCC") && req.l !== "251"));
 }
 
 function toggleJourney() {
