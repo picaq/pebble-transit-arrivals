@@ -14,6 +14,7 @@
 var Clay = require("@rebble/clay");
 var clayConfig = require("./config");
 var transit = require("./transit");
+var holidays = require("./holidayCalendar");
 var localSecrets = require("./localSecrets");
 
 // Runs INSIDE the Clay settings webview (serialized by Clay). Its only job:
@@ -1278,6 +1279,7 @@ function agencyOptions(settings) {
 
 function handleRequest(req) {
   var settings = loadSettings();
+  if (!req.layer) holidays.refresh(Date.now(), clearRowsCache);
   if (req.cmd === "map") {
     if (req.track && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l))) {
       if (req.layer) return respondJourney(req, settings, journeyFix);

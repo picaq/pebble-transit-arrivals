@@ -1,5 +1,6 @@
 var data = require("./transitScheduleData");
 var caltrainTrains = require("./transitCaltrainTrains");
+var holidays = require("./holidayCalendar");
 var SCHEDULE_LOOKAHEAD_MS = 135 * 60000;
 
 function dateKey(date) {
@@ -14,11 +15,15 @@ function midnight(date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
-function serviceType(date) {
+function serviceType(agency, date) {
   var key = dateKey(date);
-  if (data.specialServiceDates.indexOf(key) >= 0) return "special";
-  if (data.holidayWeekendDates.indexOf(key) >= 0) return "weekend";
-  return date.getDay() === 0 || date.getDay() === 6 ? "weekend" : "weekday";
+  var exception = holidays.lookup(agency, key) || data.serviceExceptions[agency][key];
+  if (exception) return exception;
+  var day = date.getDay();
+  if (day !== 0 && day !== 6) return "weekday";
+  if (agency === "CT") return "weekend";
+  if (agency === "SM") return day === 0 ? "sunday" : "saturday";
+  return "closed";
 }
 
 function eventTime(serviceDate, minute) {
@@ -38,9 +43,8 @@ function samtransServiceTimes(code, now) {
   var date = new Date(now);
   var key = dateKey(date);
   if (!inRange(key, feed.feedStart, feed.feedEnd)) return [];
-  var kind = feed.specialDates.indexOf(key) >= 0 ? "sunday" :
-    (date.getDay() === 0 ? "sunday" :
-      (date.getDay() === 6 ? "saturday" : "weekday"));
+  var kind = serviceType("SM", date);
+  if (kind === "closed") return [];
   var times = kind === "sunday" ? stop[5] :
     (kind === "saturday" ? stop[4] : stop[3]);
   return times.map(function (minute) {
@@ -75,7 +79,7 @@ function caltrainTrainNumberAtTime(code, when) {
   var date = new Date(ms);
   var minute = date.getHours() * 60 + date.getMinutes();
   if (inRange(dateKey(date), data.feedStart, data.feedEnd)) {
-    var kind = serviceType(date);
+    var kind = serviceType("CT", date);
     var number = caltrainTrainNumberAtStopTime(code, kind, minute);
     if (number) return number;
   }
@@ -85,7 +89,7 @@ function caltrainTrainNumberAtTime(code, when) {
   previous.setDate(previous.getDate() - 1);
   if (!inRange(dateKey(previous), data.feedStart, data.feedEnd)) return null;
   return caltrainTrainNumberAtStopTime(
-    code, serviceType(previous), minute + 24 * 60
+    code, serviceType("CT", previous), minute + 24 * 60
   );
 }
 
@@ -98,7 +102,7 @@ function caltrainScheduledTime(code, trainNo, nearWhen) {
     var date = new Date(nearWhen);
     date.setDate(date.getDate() + offset);
     if (!inRange(dateKey(date), data.feedStart, data.feedEnd)) continue;
-    var pairs = stop[serviceType(date)] || [];
+    var pairs = stop[serviceType("CT", date)] || [];
     for (var i = 0; i < pairs.length; i += 2) {
       if (caltrainTrainNumber(pairs[i + 1]) !== trainNo) continue;
       var when = eventTime(date, pairs[i]);
@@ -106,7 +110,7 @@ function caltrainScheduledTime(code, trainNo, nearWhen) {
       if (diff < bestDiff) { best = when; bestDiff = diff; }
     }
   }
-  return best;
+  return bestDiff < 12 * 60 * 60000 ? best : null;
 }
 
 function scheduledClockTime(when) {
@@ -161,10 +165,7 @@ function commuteDisplayStops(agency) {
 }
 
 function commuteServiceTimes(agency, stop, now) {
-  var route = data.commute[agency];
-  var key = dateKey(new Date(now));
-  if (new Date(now).getDay() === 0 || new Date(now).getDay() === 6 ||
-      route.noServiceDates.indexOf(key) >= 0) return [];
+  if (serviceType(agency, new Date(now)) === "closed") return [];
   var out = [];
   for (var j = 0; j < stop[4].length; j++) {
     out.push({
@@ -207,6 +208,10 @@ function getServiceTimes(agency, code, now) {
     if (a.when !== b.when) return a.when - b.when;
     return a.line < b.line ? -1 : (a.line > b.line ? 1 : 0);
   });
+  return uniqueCalls(out);
+}
+
+function uniqueCalls(out) {
   var unique = [];
   for (var n = 0; n < out.length; n++) {
     if (!n || out[n].when !== out[n - 1].when ||
@@ -227,7 +232,7 @@ function commuteArrivals(agency, code, now, limit) {
 }
 
 function getStopArrivals(agency, code, now, limit) {
-  var times = getStopServiceTimes(agency, code, now);
+  var times = uniqueCalls(getStopServiceTimes(agency, code, now));
   var out = [];
   for (var i = 0; i < times.length && out.length < limit; i++) {
     if (times[i].when >= now - 60000) out.push(times[i]);
@@ -246,7 +251,8 @@ function caltrainArrivals(code, now, limit) {
     var serviceDate = dates[d];
     var serviceKey = dateKey(serviceDate);
     if (!inRange(serviceKey, data.feedStart, data.feedEnd)) continue;
-    var day = serviceType(serviceDate);
+    var day = serviceType("CT", serviceDate);
+    if (day === "closed") continue;
     for (var p = 0; p < stop[3].length; p++) {
       var pattern = stop[3][p];
       var times = day === "special" ? pattern[4] :
@@ -281,7 +287,7 @@ function getArrivals(agency, code, now, limit) {
   return commuteArrivals(agency, code, now, limit);
 }
 
-function supplementArrivals(arrivals, scheduled, limit) {
+function supplementArrivals(arrivals, scheduled, limit, agency) {
   var result = arrivals.slice();
   var counts = {};
   arrivals.forEach(function (arrival) {
@@ -305,7 +311,7 @@ function supplementArrivals(arrivals, scheduled, limit) {
   });
   for (var i = 0; i < scheduled.length && result.length < limit; i++) {
     var candidate = scheduled[i];
-    if (matched[i] || (hasLive && (counts[candidate.line] || 0) >= 3)) continue;
+    if (matched[i] || (agency !== "CT" && hasLive && (counts[candidate.line] || 0) >= 3)) continue;
     result.push(candidate);
     counts[candidate.line] = (counts[candidate.line] || 0) + 1;
   }
@@ -377,6 +383,7 @@ function commuteStopInfo(agency, cb) {
 
 module.exports = {
   data: data,
+  serviceType: serviceType,
   getArrivals: getArrivals,
   supplementArrivals: supplementArrivals,
   getServiceTimes: getServiceTimes,

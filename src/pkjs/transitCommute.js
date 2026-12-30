@@ -1,7 +1,8 @@
 var schedules = require("./transitSchedule");
 var stopScale = require("./transit511").stopScale;
 
-var RTPI_BASE = "https://peninsulashuttles.com/api/rtpi?path=";
+var RTPI_ORIGIN = "https://peninsulashuttles.com";
+var RTPI_BASE = RTPI_ORIGIN + "/api/rtpi?path=";
 var RTPI_CACHE_PREFIX = "rtpi.stops.v1.";
 var RTPI_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 var RTPI_TIMEOUT_MS = 4000;
@@ -12,16 +13,23 @@ var rtpiPending = {};
 function getJSON(url, cb) {
   var xhr = new XMLHttpRequest();
   xhr.open("GET", url, true);
+  try {
+    xhr.setRequestHeader("Origin", RTPI_ORIGIN);
+  } catch (e) {
+    return cb(new Error("RTPI origin header unavailable"));
+  }
   xhr.timeout = RTPI_TIMEOUT_MS;
   xhr.onload = function () {
     if (xhr.status < 200 || xhr.status >= 300) {
       return cb(new Error("RTPI HTTP " + xhr.status));
     }
+    var body;
     try {
-      cb(null, JSON.parse(xhr.responseText.replace(/^\uFEFF/, "")));
+      body = JSON.parse(xhr.responseText.replace(/^\uFEFF/, ""));
     } catch (e) {
-      cb(new Error("Bad JSON from RTPI"));
+      return cb(new Error("Bad JSON from RTPI"));
     }
+    cb(null, body);
   };
   xhr.onerror = function () { cb(new Error("RTPI network error")); };
   xhr.ontimeout = function () { cb(new Error("RTPI timeout")); };
@@ -182,18 +190,18 @@ function findNearbyStops(lat, lon, settings, cb) {
   cb(null, results);
 }
 
-function getScheduledRunLabel(agency, stopCode, when) {
+function scheduledCall(agency, stopCode, when) {
   var times = schedules.getServiceTimes(agency, stopCode, when);
-  var bestLabel = "";
+  var best = null;
   var bestDiff = 20 * 60000;
   for (var i = 0; i < times.length; i++) {
     var diff = Math.abs(times[i].when - when);
     if (diff < bestDiff) {
       bestDiff = diff;
-      bestLabel = times[i].line || "";
+      best = times[i];
     }
   }
-  return bestLabel;
+  return best;
 }
 
 function parseRTPIArrivals(agency, stopCode, now, body) {
@@ -210,9 +218,12 @@ function parseRTPIArrivals(agency, stopCode, now, body) {
     var prediction = row.schedulePrediction;
     var scheduled = prediction === true || prediction === 1 ||
       prediction === "1" || String(prediction).toLowerCase() === "true";
+    if (scheduled && schedules.serviceType(agency, new Date(when)) === "closed") continue;
     var route = row.route || {};
+    if (route.id != null && String(route.id) !== String(schedules.data.commute[agency].routeId)) continue;
+    var call = scheduledCall(agency, stopCode, when);
     var destination = row.destinationName || row.destination || row.headsign ||
-      row.destinationStopName || agency;
+      row.destinationStopName || (call && call.dest) || agency;
     if (Array.isArray(destination)) destination = destination[0];
     if (destination && typeof destination === "object") {
       destination = destination.name || destination.label ||
@@ -224,7 +235,7 @@ function parseRTPIArrivals(agency, stopCode, now, body) {
       row.routeName || agency;
     if (agency === "FCC" &&
         /^(fcc|fcc shuttle|6125)$/i.test(String(line).trim())) {
-      line = getScheduledRunLabel(agency, stopCode, when) || line;
+      line = (call && call.line) || "FCC";
     }
     arrivals.push({
       line: String(line).slice(0, 10),
@@ -255,15 +266,18 @@ function addScheduleComparisons(agency, stopCode, arrivals, now) {
   }
 }
 
-function getAgencyArrivals(agency, stopCode, limit, now, cb) {
+function getAgencyArrivals(agency, stopCode, limit, now, cb, predictionsOnly) {
   var route = schedules.data.commute[agency];
-  var codes = schedules.commuteStopGroup(agency, stopCode);
+  var codes = predictionsOnly ? [stopCode] : schedules.commuteStopGroup(agency, stopCode);
   var queryOne = function (code, rtpiStop, done) {
     if (!rtpiStop) return done(null, []);
     var path = "stops/" + rtpiStop + "/arrivals?routeId=" + route.routeId;
     getJSON(pathURL(path), function (err, body) {
       if (err) return done(err, []);
-      done(null, parseRTPIArrivals(agency, code, now, body));
+      var rows = parseRTPIArrivals(agency, code, Date.now(), body);
+      var live = rows.filter(function (row) { return !row.s; }).length;
+      console.log(agency + " RTPI: " + live + " live, " + (rows.length - live) + " scheduled");
+      done(null, rows);
     });
   };
   var known = route.knownRtpiStopIds || {};
@@ -275,6 +289,7 @@ function getAgencyArrivals(agency, stopCode, limit, now, cb) {
       var rtpiStop = known[code] || (map && map[code]);
       queryOne(code, rtpiStop, function (err, list) {
         if (err) console.log(agency + " RTPI arrivals " + code + ": " + err.message);
+        if (predictionsOnly) return cb(err, list || []);
         arrivals = arrivals.concat(schedules.supplementArrivals(list || [],
           schedules.getStopArrivals(agency, code, now, 10), limit));
         if (--remaining) return;
@@ -284,7 +299,10 @@ function getAgencyArrivals(agency, stopCode, limit, now, cb) {
     });
   };
   if (mapNeeded) {
-    getRtpiMap(agency, function (mapErr, map) { run(map || {}); });
+    getRtpiMap(agency, function (mapErr, map) {
+      if (mapErr) console.log(agency + " RTPI stops: " + mapErr.message);
+      run(map || {});
+    });
   } else {
     run({});
   }
@@ -377,6 +395,9 @@ function getStopInfo(agency, apiKey, cb) {
 }
 
 module.exports = {
+  journeyPredictions: function (agency, code, cb) {
+    getAgencyArrivals(agency, code, 0, Date.now(), cb, true);
+  },
   findNearbyStops: findNearbyStops,
   getArrivals: getArrivals,
   getFavoriteStatus: getFavoriteStatus,

@@ -62,14 +62,53 @@ dimmed or labeled “no arrivals.”
 
 In this snapshot, weekend-service exceptions are 2026-11-26, 2026-12-25, and
 2027-01-01. Special-service exceptions are 2026-11-27, 2026-12-24, and
-2027-01-27.
+2027-01-18. The November GTFS calendar mislabeled Wednesday, January 27,
+2027 as MLK Day. [Caltrain's holiday calendar](https://www.caltrain.com/schedules/holiday-service-schedules)
+and [modified timetable](https://www.caltrain.com/media/36013/) place modified
+service on Monday, January 18. January 27 uses the ordinary weekday schedule.
+Special event extras outside the bundled timetable require provider data.
+
+The phone ships `serviceExceptions` in `transitScheduleData.js`, keyed by
+agency and full local service date (YYYYMMDD). Review each agency's holiday
+notices against its GTFS calendar when updating the bundle. Check the day of
+week in the published year, particularly for floating holidays. Do not copy
+month/day pairs forward or infer shared closures between agencies. The bundled dates are the offline baseline. They never extend feed validity.
+
+### Automatic calendar refresh
+
+On the first request while the app is in use, `holidayCalendar.js` checks
+which sources are due. It fetches one page at a time in the background,
+at most daily after success, retrying failed downloads after an hour of
+elapsed time when the app is used. There is no always-running phone task.
+The watch can load immediately using the last saved calendar.
+
+[Caltrain](https://www.caltrain.com/schedules/holiday-service-schedules)
+and [SamTrans](https://www.samtrans.com/rider-info/holiday-service)
+publish tables under year headings. Ignore commented rows, ambiguous
+ranges and TBD entries. Check floating holidays against the weekday and
+week of the month. The [HCC](https://commute.org/route/hillsdale-caltrain-commuter/)
+and [FCC](https://commute.org/route/foster-city-commuter/) pages publish
+route alerts. Only explicit dates with years and recognized closure or
+regular-service text override an entry. A missing announcement cannot
+erase an existing closure.
+
+The phone stores dates and retry times in `holidayCalendar.v1`. A recognized
+entry replaces the same agency and date, and changes invalidate the nearby
+list cache. Refresh the screen to see a change that arrived after it loaded.
+The log reports parsed date counts per agency. A changed page format can
+prevent new data from being recognized. Calendar refresh selects among
+existing timetable patterns and cannot supply new train times or extend
+expired feeds.
+
+BART journey forecasts use the service-specific GTFS calendar and dated
+exceptions already stored in the BART journey bundle.
 
 Refresh the Caltrain portion when the feed's `feed_info.txt` end date passes.
 The current download is linked from [Caltrain Developer
 Resources](https://www.caltrain.com/developer-resources). Stop IDs match the
-Caltrain stop codes used by the 511 provider. Schedule estimates appear only
-when the 511 arrival list is empty or unavailable, or when 511 supplies only
-aimed (scheduled) times. For reliable live predictions, an aimed time more
+Caltrain stop codes used by the 511 provider. When 511 has only part of a page, fill remaining places in
+departure order, including intervening Locals even when three Locals already
+have predictions. For reliable live predictions, an aimed time more
 than two minutes away from the expected time is also sent for the gray
 right-side comparison.
 
@@ -99,11 +138,24 @@ keeps the mapping in local storage. The app's stable stop codes and locations
 come from the shuttle GTFS stop list; the arrival fallback times come from the
 published Commute.org tables.
 
+The [Peninsula Shuttles map](https://peninsulashuttles.com/) calls
+`/api/rtpi?path=` with the encoded path `routes/{id}/stops` or
+`stops/{stop}/arrivals?routeId={id}`. Direct requests without Origin returned
+403 even with Referer. The phone requests the map origin
+`https://peninsulashuttles.com`. The same origin returned all seven HCC and
+nine served FCC stop matches. Both use 6909995 at Hillsdale. Check phone logs
+for RTPI errors or live and scheduled counts before fallback. A successful
+response can be entirely scheduled. Only use the countdown as live when it
+is a real prediction. The separate `routes/{id}/patterns` and
+`routes/{id}/vehicles` endpoints expose AM/PM geometry and active vehicles.
+
 The schedules in `transitScheduleData.js` were read from the current [HCC
 schedule](https://commute.org/route/hillsdale-caltrain-commuter/) and [FCC
 schedule](https://commute.org/route/foster-city-commuter/) on 2026-12-20.
-Both routes run weekdays only. FCC's posted holiday closure dates are included
-in its fallback, and its 353 Lakeside stop is omitted while Commute.org's
+Both routes run weekdays only. Both route notices confirm normal service
+on Thursday, December 31, 2026 and closure on Friday, January 1, 2027.
+Closures suppress both timetable and RTPI schedule-only estimates while
+retaining genuine live predictions. FCC's 353 Lakeside stop is omitted while Commute.org's
 current service notice lists it out of service. Their shared Hillsdale Caltrain
 stop appears once: as HCC or FCC when only that toggle is enabled, and as GCC
 when both are enabled. GCC arrivals combine predictions from both routes; the
@@ -113,7 +165,9 @@ both physical coordinates for nearby distance ranking and querying both stop
 IDs for arrivals. HCC/FCC stop candidates are searched within at least 50 km
 so the remote shuttle stops remain discoverable when the general nearby radius
 is set to its 4 km maximum. HCC and FCC schedule times are merged by time, so
-the app chooses the next AM or PM run automatically.
+the app chooses the next AM or PM run automatically. At Hillsdale an HCC
+return and departure at the same minute appear once in the arrivals list.
+Both calls stay in the underlying timetable for matching the individual loops.
 
 These static tables can lag a schedule change or a same-day disruption. Their
 gray minute values distinguish estimates from live predictions.
@@ -152,9 +206,9 @@ service type in regular Gothic 14, with no AM/PM suffix (for example, `8:23`). L
 look up the train number in the GTFS stop-time table when the aimed time is
 missing. The clock time is fixed and stored with pinned arrivals.
 
-When an individual line has fewer than three upcoming arrivals, the phone
+For buses and shuttles, when a line has fewer than three upcoming arrivals, the phone
 adds timetable departures for that line up to three within the page limit.
 Entirely schedule-only results can fill the page. Existing rows are matched
 by train number or route and scheduled time to avoid duplicates. This
-applies to all stop detail screens. Agencies without a bundled timetable
+keeps later trains from displacing earlier Caltrain departures when filling a page. Agencies without a bundled timetable
 can use schedule-only aimed times supplied by 511.

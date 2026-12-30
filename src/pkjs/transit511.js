@@ -1030,7 +1030,7 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
     var upcoming = list.filter(function (a) { return a.when >= now - 60000; });
     if (hasSchedule) {
       upcoming = schedule.supplementArrivals(upcoming,
-        schedule.getArrivals(agency, stopCode, now, MAX_ARRIVALS), limit);
+        schedule.getArrivals(agency, stopCode, now, MAX_ARRIVALS), limit, agency);
     }
     return serveArrivals(upcoming, asof, agency).slice(0, limit);
   }
