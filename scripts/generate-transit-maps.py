@@ -93,6 +93,7 @@ def pack_points(points):
 
 
 def build(agency, filename):
+    shuttle = agency in ("FCC", "HCC")
     with zipfile.ZipFile(filename) as feed:
         stops = {s["stop_id"]: s for s in records(feed, "stops.txt")}
         routes = {r["route_id"]: r for r in records(feed, "routes.txt")}
@@ -115,6 +116,10 @@ def build(agency, filename):
                 continue
             route = routes[t["route_id"]]
             line = route.get("route_short_name") or t["route_id"]
+            if shuttle:
+                if line.split()[0] != agency:
+                    continue
+                line = agency
             if agency == "BA":
                 line = line.removesuffix("-N").removesuffix("-S")
             if agency == "CT":
@@ -124,6 +129,8 @@ def build(agency, filename):
             for _, sid in sorted(times):
                 stop = stops[sid]
                 code = (stop.get("parent_station") or sid) if agency == "BA" else (stop.get("stop_code") or sid)
+                if shuttle:
+                    code = sid
                 if not codes or code != codes[-1]:
                     codes.append(code)
                 coordinates[code] = (float(stop["stop_lat"]), float(stop["stop_lon"]))
@@ -152,7 +159,7 @@ def build(agency, filename):
             line, direction, dest, codes = key
             index[key] = len(rows)
             row = [line, direction, dest, count, ",".join(codes)]
-            if agency in ("SF", "SM", "AC"):
+            if shuttle or agency in ("SF", "SM", "AC", "GG"):
                 choices = pattern_shapes[key].most_common()
                 shape = paths[choices[0][0]] if choices else []
                 points = [(lat, lon) for _, lat, lon in sorted(shape)]
