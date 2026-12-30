@@ -545,8 +545,7 @@ function trimRetained() {
 // draws still allocate nothing (comparisons only), and re-scrolling refits
 // in-frame, 2 strings per step. Called only from draw(), inside
 // begin()/end() — the only place text measurement has proven safe (§B/§F).
-function fitVisibleRows() {
-  const end = Math.min(state.rows.length, state.top + VISIBLE_ROWS);
+function fitVisibleRows(end = state.top + VISIBLE_ROWS) {
   for (let i = 0; i < state.rows.length; i++) {
     const row = state.rows[i];
     if (i >= state.top && i < end) {
@@ -583,12 +582,12 @@ function fitVisibleRows() {
         );
       }
     } else if (row.title !== undefined) {
-      row.title = undefined;
-      row.subtitle = undefined;
-      row.token = undefined;
-      row.titleX = undefined;
-      row.tokenX = undefined;
-      row.agencyW = undefined;
+      delete row.title;
+      delete row.subtitle;
+      delete row.token;
+      delete row.titleX;
+      delete row.tokenX;
+      delete row.agencyW;
     }
   }
 }
@@ -752,13 +751,15 @@ function draw(fullMap) {
       // Release fitted text outside the scroll window — same eviction policy
       // as fitVisibleRows (playbook §B, eighth recurrence): off-screen fitted
       // copies are retained weight while the 60 s auto-refresh parses beside
-      // them. Keep one row of margin for the partially visible bottom row.
+      // them.
       for (let i = 0; i < state.arrivals.length; i++) {
         const a = state.arrivals[i];
-        if ((i < state.arrTop || i > state.arrTop + VISIBLE_ARRIVALS) &&
+        if ((i < state.arrTop || i >= state.arrTop + VISIBLE_ARRIVALS) &&
             a.lineText !== undefined) {
-          a.lineText = undefined;
-          a.destText = undefined;
+          delete a.lineText;
+          delete a.destText;
+          delete a.trainX;
+          delete a.scheduleMinX;
         }
       }
       let y = HEADER_H + 4;
@@ -768,18 +769,6 @@ function draw(fullMap) {
         if (y + ARRIVAL_ROW_H > render.height) break;
         const a = state.arrivals[i];
         if (a.lineText === undefined) {
-          // Fit lazily, in-frame, once per arrival (see fitVisibleRows()).
-          // Minutes right-align to ARRIVAL_MIN_EDGE (units digits line up
-          // to the pixel); fontNarrow ink sits 1 px left of fontBig's at
-          // equal advance, so it gets +1, and a trailing "1" digit leaves
-          // its right side of the advance empty, so it gets +2 (both
-          // user-tuned; recomputed on refresh, so a tick-down realigns).
-          // Only numeric strings use minX — "Now" draws at the NOW_*
-          // constants. A cached number — steady-state draws still
-          // allocate nothing.
-          a.minX = ARRIVAL_MIN_EDGE - render.getTextWidth(a.minStr, a.minFont);
-          if (a.minFont === fontNarrow) a.minX += 1;
-          if (a.min % 10 === 1) a.minX += 2;
           if (a.t) {
             a.trainX = ARRIVAL_TEXT_X + render.getTextWidth(a.trainText, fontLine) +
               TRAIN_LABEL_GAP;
@@ -801,16 +790,6 @@ function draw(fullMap) {
                     a.h ? render.getTextWidth(a.h, fontSub) : 0)
                 : render.getTextWidth(a.lineText, fontLine)) + SCHEDULE_GAP;
           }
-          a.minDirty = false;
-        } else if (a.minDirty) {
-          // Countdown ticked (tickArrivals): only the minute changed, so
-          // recompute just its right-alignment in-frame — a width measure that
-          // must stay inside begin()/end() (playbook §F) — without re-fitting
-          // the unchanged line/dest strings.
-          a.minX = ARRIVAL_MIN_EDGE - render.getTextWidth(a.minStr, a.minFont);
-          if (a.minFont === fontNarrow) a.minX += 1;
-          if (a.min % 10 === 1) a.minX += 2;
-          a.minDirty = false;
         }
         // Route cursor: the row under it draws exactly as it always does and
         // every OTHER row dims. Dimming the rest rather than highlighting one
@@ -818,6 +797,8 @@ function draw(fullMap) {
         // already reading it — a selection bar would recolor it instead.
         // Three comparisons against constants; allocates nothing.
         const off = state.selLine !== "" && (state.selTrain && !state.selLocked ? a.t !== state.selTrain : a.line !== state.selLine);
+        const lineColor = (a.k && (off ? LINE_COLOR_CODES_DIM : LINE_COLOR_CODES)[a.k]) ||
+          (off ? LINE_COLORS_DIM : LINE_COLORS)[colorIndexForLine(a.line)];
         const minFg = a.s
           ? (off ? SUB_GRAY_DIM : GRAY)
           : (off ? BLACK_DIM : BLACK);
@@ -828,21 +809,24 @@ function draw(fullMap) {
           render.drawText("w", fontNarrow, minFg, NOW_W_X, y + NARROW_Y_SHIFT);
           render.fillRectangle(minFg, NOW_SLIVER_X, y + NARROW_Y_SHIFT + 3, 1, 14);
         } else {
-          render.drawText(a.minStr, a.minFont, minFg,
-                          a.minX, a.minFont === fontNarrow ? y + NARROW_Y_SHIFT : y);
+          const narrow = a.s || a.min > 99;
+          const font = narrow ? fontNarrow : fontBig;
+          const x = ARRIVAL_MIN_EDGE - render.getTextWidth(a.minStr, font) +
+            (narrow ? 1 : 0) + (a.min % 10 === 1 ? 2 : 0);
+          render.drawText(a.minStr, font, minFg, x, narrow ? y + NARROW_Y_SHIFT : y);
         }
         if (a.t) {
           render.drawText(a.trainText, fontLine,
-                          off ? a.lineDim : a.lineColor, ARRIVAL_TEXT_X, y);
+                          lineColor, ARRIVAL_TEXT_X, y);
           render.drawText(a.lineText, fontAgency,
-                          off ? a.lineDim : a.lineColor, a.trainX, y + (a.h ? 0 : 5));
+                          lineColor, a.trainX, y + (a.h ? 0 : 5));
           if (a.h) {
             render.drawText(a.h, fontSub, off ? BLACK_DIM : BLACK,
                             a.trainX, y + 11);
           }
         } else {
           render.drawText(a.lineText, fontLine,
-                          off ? a.lineDim : a.lineColor, ARRIVAL_TEXT_X, y);
+                          lineColor, ARRIVAL_TEXT_X, y);
         }
         if (a.q !== undefined && a.q !== null) {
           render.drawText(a.scheduleMinStr, fontNarrow,
@@ -969,14 +953,6 @@ function prepareArrivals(list) {
     }
     if (a.t) a.trainText = String(a.t);
     if (a.h) a.h = a.h.replace(/[ap]$/, "");
-    // The phone does not cap `min`, so infrequent/late-night service really
-    // does send 100+; three Leco-Bold 26 digits run into the route text.
-    a.minFont = (a.s || a.min <= 0 || a.min > 99) ? fontNarrow : fontBig;
-    const ci = colorIndexForLine(a.line);
-    a.lineColor = (a.k && LINE_COLOR_CODES[a.k]) || LINE_COLORS[ci];
-    // Its 50%-over-white twin, precomputed here so the cursor can background a
-    // route without draw() computing (or allocating) anything.
-    a.lineDim = (a.k && LINE_COLOR_CODES_DIM[a.k]) || LINE_COLORS_DIM[ci];
   }
   return list;
 }
@@ -987,10 +963,7 @@ function prepareArrivals(list) {
 // refresh reaches the phone. Runs on the wall-clock minute boundary (piggybacked
 // on updateClock, so it allocates only when the clock does) and immediately when
 // a refresh fails. Mirrors the phone's serveArrivals so cached/offline minutes
-// match what a live fetch would have shown. Does NOT touch line/dest text —
-// only the minutes change, so a.minDirty asks draw() to recompute a.minX
-// in-frame (width measurement must stay inside begin()/end(), playbook §F)
-// without re-ellipsizing the unchanged strings.
+// match what a live fetch would have shown.
 function tickArrivals() {
   if (!state.arrivals.length) return;
   const now = Date.now();
@@ -1005,8 +978,6 @@ function tickArrivals() {
     if (m !== a.min) {
       a.min = m;
       a.minStr = m <= 0 ? "Now" : String(m);
-      a.minFont = (a.s || m <= 0 || m > 99) ? fontNarrow : fontBig;
-      a.minDirty = true;          // draw() recomputes a.minX in-frame
     }
     if (a.q !== undefined && a.q !== null) {
       const scheduleMin = Math.max(0, Math.round((a.q - now) / 60000));
@@ -1186,10 +1157,7 @@ function openArrivals(stop) {
   // Release the list rows' fitted text while this screen's refresh cycles
   // own the heap — draw() refits the visible rows on return. Frees ~1 KB
   // of chunk space on a heap that crashes over less (playbook §B).
-  for (const row of state.rows) {
-    row.title = undefined;
-    row.subtitle = undefined;
-  }
+  fitVisibleRows(0);
   state.arrivals = [];
   state.offline = false;          // fresh stop — no stale data carried over
   state.arrTop = 0;               // top of the scroll window for this stop

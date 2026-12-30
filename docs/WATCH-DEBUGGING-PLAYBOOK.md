@@ -526,6 +526,21 @@ Debugging order:
 
 ---
 
+### FCC arrivals scrolling and slot exhaustion
+
+A hardware trace showed a 420 B arrivals reply followed by a 637 B
+arrivals reply and `# Slot allocation: failed in fixed size heap` on Down.
+No map request occurred in that sequence. Check the response type before
+investigating the bitmap. Down at the bottom grows the request from six
+to ten departures while the previous stop list remains available for Back.
+Assigning `undefined` releases a value but leaves its property slot.
+Delete cached row layout properties on eviction and when entering arrivals.
+Derive minute alignment, font and line color from visible rows in-frame.
+With the 40,266 B archive the same 420 B → 637 B sequence completed on
+hardware. The next sample showed 37,424/38,896 B of slots in use and
+20,452/31,232 B of chunks. Continue scrolling after the larger reply to
+check that subsequent rows fit too.
+
 ### Agency network map memory (2026-12-28)
 
 The original 64×64 raster renderer issued a rectangle draw for each
