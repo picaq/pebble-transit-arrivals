@@ -14,7 +14,9 @@ function shortName(name) {
     .replace(/\s*\((?:AM|PM) Only\)$/i, "").slice(0, 25);
 }
 
+var shuttleCache = {};
 function shuttleRuns(agency) {
+  if (shuttleCache[agency]) return shuttleCache[agency];
   var stops = schedule.data.commute[agency].stops;
   var runs = [];
   var origin = stops[0];
@@ -45,7 +47,7 @@ function shuttleRuns(agency) {
   runs.forEach(function (run) {
     run.calls.sort(function (a, b) { return a.minute - b.minute; });
   });
-  return runs;
+  return shuttleCache[agency] = runs;
 }
 
 function routePage(title, agency, names, index, offset, footer, skipped) {
@@ -149,12 +151,14 @@ function staticRoute(agency, code, req) {
   return page;
 }
 
-function shuttleRoute(agency, req) {
+function shuttleTrip(req) {
+  var agency = /^[AB][0-9]+$|^FCC$/i.test(req.l) ? "FCC" : /^HCC$/i.test(req.l) ? "HCC" : req.a;
   var codes = schedule.commuteStopGroup(agency, req.c);
   var when = new Date(Number(req.scheduledAt || req.at) || Date.now());
   var minute = when.getHours() * 60 + when.getMinutes();
   var best = null, bestIndex = 0, bestDiff = Infinity;
-  shuttleRuns(agency).forEach(function (run) {
+  var runs = shuttleRuns(agency);
+  runs.forEach(function (run) {
     if (agency === "FCC" && /^[AB][0-9]+$/.test(req.l) && run.line !== req.l) return;
     run.calls.forEach(function (call, index) {
       if (codes.indexOf(String(call.stop[0])) < 0) return;
@@ -165,8 +169,66 @@ function shuttleRoute(agency, req) {
     });
   });
   if (!best) return null;
-  return routePage(agency + (best.line === agency ? "" : " " + best.line) + " " + best.period,
-    agency, best.calls.map(function (call) { return call.stop[1]; }), bestIndex, req.o, "Scheduled run");
+  return { agency: agency, run: best, index: bestIndex, pattern: runs.indexOf(best),
+    title: agency + (best.line === agency ? "" : " " + best.line) + " " + best.period };
+}
+
+function shuttleRoute(req) {
+  var trip = shuttleTrip(req);
+  if (!trip) return null;
+  var page = routePage(trip.title, trip.agency,
+    trip.run.calls.map(function (call) { return call.stop[1]; }), trip.index, req.o, "Scheduled run");
+  page.pattern = trip.pattern;
+  return page;
+}
+
+function stopPoint(stop) {
+  return [stop[3] * 79000, -stop[2] * 100000];
+}
+
+function shuttleGeometry(agency, index) {
+  var run = shuttleRuns(agency)[index];
+  if (!run) return null;
+  if (run.geometry) return run.geometry;
+  var names = {}, points = [];
+  var codes = run.calls.map(function (call) {
+    names[call.stop[0]] = call.stop[1];
+    points.push(stopPoint(call.stop));
+    return call.stop[0];
+  }).join(",");
+  var match = maps[agency].patterns.find(function (pattern) { return pattern[4] === codes; });
+  var title = agency + (run.line === agency ? "" : " " + run.line);
+  return run.geometry = { names: names,
+    pattern: [title, run.period, "", 1, codes, match ? match[5] : points, points] };
+}
+
+var liveGeometry;
+var livePatternId = 0;
+
+function liveRoutePage(agency, req, best, apiKey, cb) {
+  var names = best.points.map(function (p) { return p.Name || p.ScheduledStopPointRef; });
+  var page = routePage(req.l + " · " + best.direction, agency, names, best.index, req.o, best.dest);
+  if (agency !== "AC" && agency !== "GG") return cb(null, page);
+  transit511.fetchMapStops(agency, apiKey, function (err, stops) {
+    if (err || !stops) return cb(null, page);
+    var byCode = {}, labels = {}, points = [];
+    stops.forEach(function (stop) { byCode[stop[0]] = stop; });
+    var codes = best.points.map(function (point, i) {
+      var code = String(point.ScheduledStopPointRef);
+      var stop = byCode[code];
+      if (stop) {
+        labels[code] = point.Name || stop[1];
+        points.push(stopPoint(stop));
+      }
+      return code;
+    });
+    if (points.length === codes.length && points.length > 1) {
+      page.pattern = --livePatternId;
+      liveGeometry = { agency: agency, id: page.pattern, names: labels,
+        pattern: [req.l, best.direction, best.dest, 1, codes.join(","), points, points] };
+    }
+    cb(null, page);
+  });
 }
 
 function rasterPaths(paths) {
@@ -458,19 +520,21 @@ function getMap(req, apiKey, cb) {
   var agency = String(req.a || "");
   if (!req.c) {
     if (agency === "BA" || agency === "CT") return cb(null, railMap(req));
-    if (req.m && (agency === "SF" || agency === "SM" || agency === "AC")) {
-      var data = maps[agency];
-      var pattern = data.patterns[req.pattern];
+    var data = maps[agency];
+    if (req.m && data && agency !== "SB" && (req.l || req.pattern !== undefined)) {
+      var geometry;
+      if (agency === "HCC" || agency === "FCC") {
+        geometry = shuttleGeometry(agency, req.pattern);
+      } else if (req.pattern < 0) {
+        if (liveGeometry && liveGeometry.agency === agency && liveGeometry.id === req.pattern) geometry = liveGeometry;
+      } else {
+        geometry = { pattern: data.patterns[req.pattern], names: data.names };
+      }
+      var pattern = geometry && geometry.pattern;
       if (!pattern || !pattern[5]) return cb(new Error("Line map unavailable"));
-      return cb(null, mapTile.line(req, pattern, data.names, req.selected));
+      return cb(null, mapTile.line(req, pattern, geometry.names, req.selected));
     }
-    if (maps[agency]) return cb(null, mapTile.network(req, agency + " network", maps[agency].raster));
-    if (schedule.data.commute[agency]) {
-      var paths = shuttleRuns(agency).map(function (run) {
-        return run.calls.map(function (call) { return [call.stop[2], call.stop[3]]; });
-      });
-      return cb(null, mapTile.network(req, agency + " network", rasterPaths(paths)));
-    }
+    if (data) return cb(null, mapTile.network(req, agency + " network", data.raster));
     return transit511.fetchMapStops(agency, apiKey, function (err, stops) {
       if (err) return cb(err);
       var grid = rasterPaths(stops.map(function (s) { return [[s[2], s[3]]]; }));
@@ -481,9 +545,7 @@ function getMap(req, apiKey, cb) {
     agency = "SM";
     req.c = "341949";
   } else if (agency === "HCC" || agency === "FCC") {
-    if (/^[AB][0-9]+$|^FCC$/i.test(req.l)) agency = "FCC";
-    else if (/^HCC$/i.test(req.l)) agency = "HCC";
-    var shuttle = shuttleRoute(agency, req);
+    var shuttle = shuttleRoute(req);
     return shuttle ? cb(null, shuttle) : cb(new Error("No scheduled route pattern"));
   }
   var local = staticRoute(agency, String(req.c), req);
@@ -510,7 +572,7 @@ function getMap(req, apiKey, cb) {
       if (rank > score) { score = rank; best = { points: points, index: index, direction: pattern.DirectionRef, dest: dest }; }
     });
     if (!best) return cb(new Error("No matching route pattern"));
-    cb(null, routePage(req.l + " · " + best.direction, agency, best.points.map(function (p) { return p.Name || p.ScheduledStopPointRef; }), best.index, req.o, best.dest));
+    liveRoutePage(agency, req, best, apiKey, cb);
   });
 }
 
@@ -552,4 +614,5 @@ function preload(req, map) {
   preloadTimer = setTimeout(prepare, 0);
 }
 
-module.exports = { getMap: getMap, getRailJourneyMap: getRailJourneyMap, preload: preload };
+module.exports = { getMap: getMap, getRailJourneyMap: getRailJourneyMap, preload: preload,
+  shuttleTrip: shuttleTrip, shuttleGeometry: shuttleGeometry, shortName: shortName };

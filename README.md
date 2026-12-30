@@ -181,6 +181,11 @@ pebble package install @rebble/clay            # settings page
    stored only on your phone, never on the watch or in the repo.
 
 HCC and FCC shuttle predictions and schedule fallbacks do not use this key.
+
+The phone checks holiday calendars for Caltrain, SamTrans 251, HCC and FCC
+daily when the app is used. It keeps the last known dates offline. These
+updates select the appropriate bundled timetable. New departure times and
+expired timetables still require an app update.
 If those are the only agencies you enable, the key can stay blank.
 
 Note the default limit: **60 API requests per hour per key**. The app is
@@ -246,9 +251,10 @@ foreground on the phone, or `pebble install` fails with
 **Transit maps:** hold Select over an agency in the Agencies screen to open
 its pixel network map. Tap Select on an arrivals screen to open the highlighted
 route and direction (or the first visible departure if there is no route
-cursor). Up/Down scroll the route diagram. For Muni, SamTrans and AC Transit,
+cursor). Up/Down scroll the route diagram. For Muni, SamTrans, AC Transit, Golden Gate Transit, HCC and FCC,
 press Select to see only that line and direction. The blue arrow marks the
-stop named below and points toward the next stop. Select again zooms near your stop. Up/Down move one stop at a time through
+stop named below and follows the street in the direction of travel, including
+on loops. Select again zooms near your stop. Up/Down move one stop at a time through
 labeled sections and Back zooms out. Geographic maps stay north-up, with labels rotated where needed. The vertical diagram follows travel order. Other routes open their agency map.
 Back returns to the previous screen. In a network map, Select zooms in, Up/Down navigate the preceding/next
 quadrant, and Back zooms out. Back on the overview returns to the route
@@ -262,7 +268,7 @@ for artwork attribution and regeneration. Caltrain uses an original map
 based on its official GTFS geometry, station zones and transfer information,
 with seven regional views and the same controls.
 
-**Journey tracking:** on a Caltrain or BART arrivals screen, select an individual train,
+**Journey tracking:** choose a Caltrain or BART train or an HCC or FCC shuttle,
 tap Select to open its route, then hold Select to track it. The next stop and
 progress update every 30 seconds using phone GPS, live predictions and the
 published timetable. Underground, BART tracking uses available live predictions
@@ -271,6 +277,13 @@ again to stop tracking, or Back to leave the map. Tap Select to switch
 between geographic and vertical tracking. Hold Down to choose a destination,
 Up/Down to browse and Select to confirm. The watch shows the estimated arrival
 and vibrates when GPS confirms the approach and arrival.
+
+On shared Hillsdale, choose the actual shuttle departure. The 251 bus has a
+route map only. Shuttle tracking follows the selected AM or PM run, including
+short FCC trips. The geographic view keeps the published route visible and
+places you at your phone location during traffic detours. “Off route” means
+the shuttle may be taking another street. With no usable GPS the marker
+indicates the predicted stop. Schedule estimates cannot confirm arrival.
 
 **Change agencies directly on the watch:** hold Up for half a second from the
 stop list. In Agencies, Up and Down select a row, Select toggles it, and Back

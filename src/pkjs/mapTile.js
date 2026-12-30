@@ -356,6 +356,41 @@ function stationTrackDot(blackEncoded, trackEncoded, center, target, radius) {
   return [Math.round(sumX / count), Math.round(sumY / count)];
 }
 
+function orderedDirections(shape, stops) {
+  var n = shape.length - 1;
+  if (n < 1 || shape === stops) return [];
+  var cost = new Float64Array(n), next = new Float64Array(n);
+  var parents = [];
+  for (var i = 0; i < stops.length; i++) {
+    var links = new Int32Array(n), best = 0;
+    for (var j = 0; j < n; j++) {
+      if (cost[j] < cost[best]) best = j;
+      var a = shape[j], b = shape[j + 1];
+      var dx = b[0] - a[0], dy = b[1] - a[1];
+      var x = stops[i][0] - a[0], y = stops[i][1] - a[1];
+      var length2 = dx * dx + dy * dy;
+      var t = Math.max(0, Math.min(1, (x * dx + y * dy) / (length2 || 1)));
+      x -= dx * t;
+      y -= dy * t;
+      links[j] = best;
+      next[j] = length2 ? cost[best] + x * x + y * y : Infinity;
+    }
+    parents.push(links);
+    var swap = cost;
+    cost = next;
+    next = swap;
+  }
+  var last = 0, directions = [];
+  for (var k = 1; k < n; k++) if (cost[k] <= cost[last]) last = k;
+  if (!isFinite(cost[last])) return [];
+  for (var index = stops.length - 1; index >= 0; index--) {
+    var from = shape[last], to = shape[last + 1];
+    directions[index] = [to[0] - from[0], to[1] - from[1]];
+    last = parents[index][last];
+  }
+  return directions;
+}
+
 function segmentDirection(points, project, center, fallback) {
   if (!points || points.length < 2 || !fallback) return fallback;
   var baseLength = Math.sqrt(fallback[0] * fallback[0] + fallback[1] * fallback[1]) || 1;
@@ -606,6 +641,17 @@ function directionArrow(stops, focus, center, path, dots, heading, radius, shape
   return arrow;
 }
 
+function mapBounds(points) {
+  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  points.forEach(function (point) {
+    minX = Math.min(minX, point[0]); maxX = Math.max(maxX, point[0]);
+    minY = Math.min(minY, point[1]); maxY = Math.max(maxY, point[1]);
+  });
+  var width = maxX - minX, height = maxY - minY;
+  return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, width: width, height: height,
+    scale: Math.min(166 / Math.max(50, width), 132 / Math.max(50, height)) };
+}
+
 function line(req, pattern, names, selected, count) {
   count = count || 5;
   var shape = typeof pattern[5] === "string" ? unpack(pattern[5]) : pattern[5];
@@ -616,21 +662,24 @@ function line(req, pattern, names, selected, count) {
   var start = Math.max(0, Math.min(stops.length - count, focus - (count >> 1)));
   var group = page ? stops.slice(start, start + count) : shape.concat(stops);
   if (pattern[7]) group = group.concat([pattern[7]]);
-  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  group.forEach(function (point) {
-    minX = Math.min(minX, point[0]); maxX = Math.max(maxX, point[0]);
-    minY = Math.min(minY, point[1]); maxY = Math.max(maxY, point[1]);
-  });
-  var spanX = maxX - minX, spanY = maxY - minY;
+  var bounds = mapBounds(group);
+  var spanX = bounds.width, spanY = bounds.height;
   var eastWest = page && spanX > spanY;
-  var availableX = page && !eastWest ? 56 : 166;
-  var availableY = eastWest ? 44 : 132;
-  var scale = Math.min(availableX / Math.max(50, spanX), availableY / Math.max(50, spanY));
-  var centerX = page && !eastWest ? 41 : 96;
-  var centerY = eastWest ? 124 : 80;
+  var detail = page && req.a !== "BA" && req.a !== "CT";
+  if (detail && count > 3 && stops.length > 3 &&
+      bounds.scale < mapBounds(shape.concat(stops)).scale * 1.3) {
+    return line(req, pattern, names, selected, 3);
+  }
+  var scale = bounds.scale, centerX = 96, centerY = 80;
+  if (page && !detail) {
+    scale = Math.min((eastWest ? 166 : 56) / Math.max(50, spanX),
+      (eastWest ? 44 : 132) / Math.max(50, spanY));
+    if (eastWest) centerY = 124;
+    else centerX = 41;
+  }
   function project(point) {
-    return [Math.round(centerX + (point[0] - (minX + maxX) / 2) * scale),
-      Math.round(centerY + (point[1] - (minY + maxY) / 2) * scale)];
+    return [Math.round(centerX + (point[0] - bounds.x) * scale),
+      Math.round(centerY + (point[1] - bounds.y) * scale)];
   }
   var path = bitmap(), dots = bitmap(), gray = bitmap();
   var last = project(shape[0]);
@@ -649,13 +698,16 @@ function line(req, pattern, names, selected, count) {
     }
     last = next;
   });
-  var labels = [];
+  var labels = [], extra = [];
   stops.forEach(function (point, index) {
-    if (page && (index < start || index >= start + count)) return;
+    var outside = page && (index < start || index >= start + count);
+    if (outside && !detail) return;
     var pos = project(point);
+    if (outside && (pos[0] < 4 || pos[0] >= WIDTH - 4 || pos[1] < 4 || pos[1] >= HEIGHT - 4)) return;
     var skipped = !!(pattern[10] && pattern[10][index]);
     var label = { x: pos[0], y: pos[1], name: names[codes[index]] || codes[index], bold: index === focus, gray: skipped };
-    if (index === focus) labels.unshift(label);
+    if (outside) extra.push(label);
+    else if (index === focus) labels.unshift(label);
     else labels.push(label);
     var radius = page || !index || index === stops.length - 1 ? 3 : 1;
     for (var x = -radius; x <= radius; x++) {
@@ -670,6 +722,9 @@ function line(req, pattern, names, selected, count) {
   });
   var missing = placeLabels(dots, path, labels, page, eastWest, gray);
   if (page && missing && count > 3) return line(req, pattern, names, selected, 3);
+  if (extra.length) placeLabels(dots, path, extra.filter(function (other) {
+    return !labels.some(function (label) { return label.x === other.x && label.y === other.y; });
+  }), true, eastWest, gray);
   var title = pattern[0] + " · " + pattern[1];
   var marker = project(pattern[7] || stops[focus]);
   var radius = 6;
@@ -682,7 +737,9 @@ function line(req, pattern, names, selected, count) {
     }
   }
   var outlined = req.a === "BA" || req.a === "CT";
-  var arrow = directionArrow(stops, focus, marker, path, dots, pattern[8], radius, shape, project, outlined);
+  var heading = pattern[8] || (!outlined && orderedDirections(shape, stops)[focus]);
+  var arrow = directionArrow(stops, focus, marker, path, dots, heading, radius,
+    outlined ? shape : null, project, outlined);
   var routeColor = Number(pattern[9]);
   if (!(routeColor >= 2 && routeColor <= 6)) routeColor = 0;
   var layers = [{ color: routeColor, bytes: path }, { color: 1, bytes: dots }];
@@ -697,6 +754,7 @@ function line(req, pattern, names, selected, count) {
 }
 
 module.exports = {
+  unpack: unpack,
   compositePlanes: compositePlanes,
   clearLabelPlane: clearLabelPlane,
   mergePlanes: mergePlanes,

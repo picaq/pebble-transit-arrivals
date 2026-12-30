@@ -426,11 +426,13 @@ function journeyFramePackets(req, fix) {
   });
   var packets = [];
   var layer = 0;
+  var shuttle = base.a === "HCC" || base.a === "FCC";
+  var frame = shuttle && require("./shuttleJourney").frame(base, fix, journeyFrameTime);
   for (;;) {
     if (layer) base.layer = layer;
     else delete base.layer;
     var journeys = require("./transitJourney");
-    var map = base.a === "BA" ? journeys.getBartJourney(base, fix, journeyFrameTime) :
+    var map = frame ? frame(layer) : base.a === "BA" ? journeys.getBartJourney(base, fix, journeyFrameTime) :
       journeys.getJourney(base, fix, journeyFrameTime);
     packets.push(map);
     if (!map.tile || !map.next) break;
@@ -445,7 +447,8 @@ function locateJourney(req, cb) {
   navigator.geolocation.getCurrentPosition(function (pos) {
     journeyFix = {
       lat: pos.coords.latitude, lon: pos.coords.longitude,
-      accuracy: pos.coords.accuracy, ts: pos.timestamp || Date.now()
+      accuracy: pos.coords.accuracy, ts: pos.timestamp || Date.now(),
+      heading: pos.coords.heading, speed: pos.coords.speed
     };
     cb(journeyFix);
   }, function () {
@@ -469,7 +472,7 @@ function respondJourney(req, settings, fix) {
       }
       map = journeyFrame.packets[index];
     }
-    if (!map) throw new Error("Train tracking unavailable");
+    if (!map) throw new Error("Tracking unavailable");
   } catch (err) {
     return respond(req.id, { type: "error", message: err.message });
   }
@@ -1281,7 +1284,8 @@ function handleRequest(req) {
   var settings = loadSettings();
   if (!req.layer) holidays.refresh(Date.now(), clearRowsCache);
   if (req.cmd === "map") {
-    if (req.track && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l))) {
+    if (req.track && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l) ||
+        ((req.a === "HCC" || req.a === "FCC") && req.l && req.l !== "251"))) {
       if (req.layer) return respondJourney(req, settings, journeyFix);
       return locateJourney(req, function (fix) { respondJourney(req, settings, fix); });
     }
