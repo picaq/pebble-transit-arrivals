@@ -149,7 +149,7 @@ def make_overview(parents, children, north, south, font):
 
     def project(point):
         lon, lat = point
-        return round(34 + (lon - min_lon) * aspect * scale), round(8 + (max_lat - lat) * scale)
+        return round(52 + (lon - min_lon) * aspect * scale), round(8 + (max_lat - lat) * scale)
 
     draw.line([project(p) for p in north], fill=2, width=2)
     # South County is a separate limited-service corridor; distance controls dash continuity.
@@ -244,13 +244,18 @@ def make_region(stations, parents, children, font, small_font, south_county):
     label_masks = {}
     for (code, name, zone, _), point, (label, note), top, height in zip(stations, path, text, tops, heights):
         x, y = point
-        rightmost = max(
-            (ix for iy in range(max(0, top - 2), min(HEIGHT, top + height + 2))
-             for ix in range(WIDTH) if route.getpixel((ix, iy))),
-            default=x,
-        )
-        left = max(x + 6, rightmost + 3)
-        if left + max(label.width, note.width if note else 0) > WIDTH:
+        left = x + 6
+        for glyph, row in ((label, top), (note, top + label.height + 2)):
+            if glyph is None:
+                continue
+            for gy in range(glyph.height):
+                first = next((gx for gx in range(glyph.width) if glyph.getpixel((gx, gy))), None)
+                if first is None:
+                    continue
+                for ry in range(max(0, row + gy - 2), min(HEIGHT, row + gy + 3)):
+                    right = next((rx for rx in reversed(range(WIDTH)) if route.getpixel((rx, ry))), x)
+                    left = max(left, right + 3 - first)
+        if left + max(label.width, note.width if note else 0) > WIDTH - 4:
             raise ValueError(f"Label exceeds map width: {code}")
         image.paste(1, (left, top, left + label.width, top + label.height), label)
         label_mask = Image.new("1", (WIDTH, HEIGHT))
@@ -261,12 +266,12 @@ def make_region(stations, parents, children, font, small_font, south_county):
             image.paste(7, (left, note_top, left + note.width, note_top + note.height), note)
         if last_zone != zone:
             zone_label = kerned_label(f"Z{zone}", small_font)
-            image.paste(7, (2, y - zone_label.height // 2, 2 + zone_label.width,
+            image.paste(7, (4, y - zone_label.height // 2, 4 + zone_label.width,
                             y - zone_label.height // 2 + zone_label.height), zone_label)
             last_zone = zone
     if south_county:
         note = kerned_label("South of Tamien: weekday peak", small_font)
-        image.paste(7, (2, HEIGHT - note.height - 2, 2 + note.width, HEIGHT - 2), note)
+        image.paste(7, (4, HEIGHT - note.height - 4, 4 + note.width, HEIGHT - 4), note)
     masks = {}
     for (code, _, _, _), point in zip(stations, path):
         pair = [encode_mask(label_masks[code]), encode_mask(dot_mask(point, code in TRANSFER_IDS))]
