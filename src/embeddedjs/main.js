@@ -1808,7 +1808,8 @@ function mapButton(type) {
     if (state.mapRouteReq) state.mapRouteReq.track = 0;
     const route = state.mapRouteReq;
     state.mapReq = { cmd: "map", a: data.a, m: route.c, pattern: data.pattern,
-      selected: data.selected, l: route.l, k: route.k, dest: route.dest, v: route.v, t: route.t };
+      selected: data.selected, l: route.l, k: route.k, dest: route.dest, v: route.v, t: route.t,
+      at: route.at, scheduledAt: route.scheduledAt };
     state.mapSaved = false;
     fetchMap();
   } else if (type === "up" || type === "down") {

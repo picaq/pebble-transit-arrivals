@@ -84,7 +84,9 @@ function resolveLayers(layers, decode) {
       color: layer.color, bright: layer.bright, priority: layer.priority, bytes: bytes
     });
   });
-  return resolved.filter(function (layer) { return layer.priority; }).concat(
+  return resolved.filter(function (layer) { return layer.priority === 3; }).concat(
+    resolved.filter(function (layer) { return layer.priority === 2; }),
+    resolved.filter(function (layer) { return layer.priority === true || layer.priority === 1; }),
     resolved.filter(function (layer) { return !layer.priority; })
   );
 }
@@ -125,6 +127,51 @@ function clearLabelPlane(rect) {
   return encode(clear, 0, clear.length);
 }
 
+function avoidArrowOverlap(label, rect, mapPlanes, arrow) {
+  if (!label || !arrow || !rect) return label;
+  var ink = sparsePixels(label), arrowInk = sparsePixels(arrow);
+  var points = [], overlap = false;
+  for (var y = 0; y < HEIGHT; y++) {
+    for (var x = 0; x < WIDTH; x++) {
+      var pos = y * STRIDE + (x >> 3), bit = 1 << (x & 7);
+      if (ink[pos] & bit) continue;
+      points.push([x, y]);
+      if (!(arrowInk[pos] & bit)) overlap = true;
+    }
+  }
+  if (!overlap) return label;
+  var occupied = sparsePixels(mergePlanes(mapPlanes));
+  var original = sparsePixels(clearLabelPlane(rect));
+  for (var i = 0; i < occupied.length; i++) occupied[i] = (occupied[i] | ~original[i]) & arrowInk[i];
+  function fits(dx, dy) {
+    return points.every(function (point) {
+      var x = point[0] + dx, y = point[1] + dy;
+      if (x < 1 || x >= WIDTH - 1 || y < 1 || y >= HEIGHT - 1) return false;
+      for (var oy = -1; oy <= 1; oy++) {
+        for (var ox = -1; ox <= 1; ox++) {
+          var px = x + ox, py = y + oy;
+          if (!(occupied[py * STRIDE + (px >> 3)] & (1 << (px & 7)))) return false;
+        }
+      }
+      return true;
+    });
+  }
+  for (var distance = 1; distance <= 8; distance++) {
+    for (var dy = 0; dy <= distance; dy++) {
+      var dx = distance - dy;
+      var offsets = [[-dx, -dy], [dx, -dy], [-dx, dy], [dx, dy]];
+      for (var j = 0; j < offsets.length; j++) {
+        var offset = offsets[j];
+        if (!fits(offset[0], offset[1])) continue;
+        var shifted = bitmap();
+        points.forEach(function (point) { pixel(shifted, point[0] + offset[0], point[1] + offset[1]); });
+        return encode(shifted, 0, shifted.length);
+      }
+    }
+  }
+  return label;
+}
+
 function mergePlanes(encodedPlanes) {
   var merged = bitmap();
   encodedPlanes.forEach(function (encoded) {
@@ -138,128 +185,160 @@ function mergePlanes(encodedPlanes) {
   return encode(merged, 0, merged.length);
 }
 
-function inactiveStationDotPlane(blackEncoded, positions, activeCodes, labelRects, activeTrackEncoded, allTrackEncodings, activeTrackIndex) {
-  if (!blackEncoded || !positions || !activeCodes) return "";
+function bartStationDots(blackEncoded, positions, activeCodes, labelRects, allTrackEncodings, activeTrackIndex, focusedStation) {
+  if (!blackEncoded || !positions || !activeCodes || !allTrackEncodings) return { gray: "", focused: null };
   var black = sparsePixels(blackEncoded);
-  var activeTrack = activeTrackEncoded ? sparsePixels(activeTrackEncoded) : null;
-  var allTracks = (allTrackEncodings || []).map(sparsePixels);
+  var tracks = allTrackEncodings.map(sparsePixels);
   var active = {};
+  activeCodes.forEach(function (code) { active[String(code)] = true; });
+  var gray = bitmap();
+  var focused = null;
   var labelInk = bitmap();
-  if (labelRects) {
-    Object.keys(labelRects).forEach(function (code) {
-      var rect = labelRects[code];
-      if (!rect || rect.length < 4) return;
-      var left = Math.max(0, rect[0]), top = Math.max(0, rect[1]);
-      var right = Math.min(WIDTH, rect[2]), bottom = Math.min(HEIGHT, rect[3]);
-      for (var y = top; y < bottom; y++) {
-        for (var x = left; x < right; x++) pixel(labelInk, x, y);
-      }
-    });
+  Object.keys(labelRects || {}).forEach(function (code) {
+    var rect = labelRects[code];
+    for (var y = rect[1]; y < rect[3]; y++) {
+      for (var x = rect[0]; x < rect[2]; x++) pixel(labelInk, x, y);
+    }
+  });
+
+  function isInk(bytes, x, y) {
+    return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT &&
+      !(bytes[y * STRIDE + (x >> 3)] & (1 << (x & 7)));
   }
-  activeCodes.forEach(function (code) { active[String(code)] = 1; });
-  var grayDots = bitmap();
-  Object.keys(positions).forEach(function (code) {
-    if (active[code] && !activeTrack) return;
-    var center = positions[code];
-    var points = [];
-    var pointIndex = {};
-    for (var y = Math.max(0, center[1] - 13); y <= Math.min(HEIGHT - 1, center[1] + 13); y++) {
-      for (var x = Math.max(0, center[0] - 13); x <= Math.min(WIDTH - 1, center[0] + 13); x++) {
-        if (black[y * STRIDE + (x >> 3)] & (1 << (x & 7))) continue;
-        if (!(labelInk[y * STRIDE + (x >> 3)] & (1 << (x & 7)))) continue;
-        var key = y * WIDTH + x;
-        points.push([x, y, key]);
-        pointIndex[key] = points.length - 1;
+
+  // A through-station dot interrupts its colored rail on both sides.
+  // Connector pixels between parallel rails have no rail on either side.
+  var directions = [];
+  for (var dy = 0; dy <= 6; dy++) {
+    for (var dx = -6; dx <= 6; dx++) {
+      if ((!dy && dx <= 0) || dx * dx + dy * dy > 36) continue;
+      directions.push([dx, dy]);
+    }
+  }
+  directions.sort(function (a, b) {
+    return a[0] * a[0] + a[1] * a[1] - b[0] * b[0] - b[1] * b[1];
+  });
+  var codes = Object.keys(positions);
+  function nearestStation(x, y, direction) {
+    var best = null, bestDistance = Infinity;
+    var length = Math.sqrt(direction[0] * direction[0] + direction[1] * direction[1]);
+    codes.forEach(function (code) {
+      var dx = positions[code][0] - x, dy = positions[code][1] - y;
+      var along = (dx * direction[0] + dy * direction[1]) / length;
+      var across = (dx * direction[1] - dy * direction[0]) / length;
+      var distance = along * along * 4 + across * across;
+      if (distance < bestDistance) { bestDistance = distance; best = code; }
+    });
+    return bestDistance <= 625 ? best : null;
+  }
+  var owners = new Int8Array(WIDTH * HEIGHT);
+  owners.fill(-1);
+  var axes = [];
+  for (var y = 0; y < HEIGHT; y++) {
+    for (var x = 0; x < WIDTH; x++) {
+      if (!isInk(black, x, y) || isInk(labelInk, x, y)) continue;
+      var index = y * WIDTH + x;
+      for (var d = 0; d < directions.length && owners[index] < 0; d++) {
+        var direction = directions[d];
+        for (var t = 0; t < tracks.length; t++) {
+          if (isInk(tracks[t], x - direction[0], y - direction[1]) &&
+              isInk(tracks[t], x + direction[0], y + direction[1])) {
+            owners[index] = t;
+            axes[index] = direction;
+            break;
+          }
+        }
       }
     }
-    var visited = {};
-    var components = [];
-    points.forEach(function (point) {
-      if (visited[point[2]]) return;
-      var queue = [point], component = [];
-      visited[point[2]] = 1;
-      for (var qi = 0; qi < queue.length; qi++) {
-        var current = queue[qi];
-        component.push(current);
-        for (var dy = -1; dy <= 1; dy++) {
-          for (var dx = -1; dx <= 1; dx++) {
-            if (!dx && !dy) continue;
-            var nx = current[0] + dx, ny = current[1] + dy;
-            var neighborKey = ny * WIDTH + nx;
-            var neighborIndex = pointIndex[neighborKey];
-            if (neighborIndex === undefined || visited[neighborKey]) continue;
-            visited[neighborKey] = 1;
-            queue.push(points[neighborIndex]);
-          }
+  }
+
+  // Collect each same-rail dot separately. Round end caps are classified
+  // by the same opposite-pixel test, even when only one branch continues.
+  var visited = new Uint8Array(owners.length);
+  for (var index = 0; index < owners.length; index++) {
+    if (owners[index] < 0 || visited[index]) continue;
+    var owner = owners[index];
+    var component = [index];
+    visited[index] = 1;
+    var sumX = 0, sumY = 0, axisX = 0, axisY = 0;
+    for (var i = 0; i < component.length; i++) {
+      var pos = component[i], x = pos % WIDTH, y = Math.floor(pos / WIDTH);
+      sumX += x; sumY += y;
+      var axis = axes[pos];
+      axisX += axis[0]; axisY += axis[1];
+      for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+          var nx = x + dx, ny = y + dy;
+          if (nx < 0 || nx >= WIDTH || ny < 0 || ny >= HEIGHT) continue;
+          var neighbor = ny * WIDTH + nx;
+          if (visited[neighbor] || owners[neighbor] !== owner) continue;
+          visited[neighbor] = 1;
+          component.push(neighbor);
         }
       }
-      components.push(component);
+    }
+    var cx = sumX / component.length, cy = sumY / component.length;
+    var code = nearestStation(cx, cy, [axisX, axisY]);
+    if (!code) continue;
+    var selected = owner === activeTrackIndex && active[code];
+    if (selected && code !== focusedStation) continue;
+
+    // White interchange markers retain their black ring. A hole in a
+    // component is white and bracketed by the ring in both axes.
+    var holes = 0, radius = 0;
+    component.forEach(function (pos) {
+      var dx = pos % WIDTH - cx, dy = Math.floor(pos / WIDTH) - cy;
+      radius = Math.max(radius, Math.sqrt(dx * dx + dy * dy));
     });
-    var bestDot = -1, bestDotDistance = Infinity;
-    var connectorPixels = {};
-    components.forEach(function (component, componentIndex) {
-      var meanX = 0, meanY = 0;
-      component.forEach(function (point) { meanX += point[0]; meanY += point[1]; });
-      meanX /= component.length; meanY /= component.length;
-      var xx = 0, yy = 0, xy = 0;
-      component.forEach(function (point) {
-        var dx = point[0] - meanX, dy = point[1] - meanY;
-        xx += dx * dx; yy += dy * dy; xy += dx * dy;
-      });
-      var angle = 0.5 * Math.atan2(2 * xy, xx - yy);
-      var ux = Math.cos(angle), uy = Math.sin(angle);
-      var minAlong = Infinity, maxAlong = -Infinity, maxAcross = 0;
-      component.forEach(function (point) {
-        var dx = point[0] - meanX, dy = point[1] - meanY;
-        var along = dx * ux + dy * uy;
-        minAlong = Math.min(minAlong, along);
-        maxAlong = Math.max(maxAlong, along);
-        maxAcross = Math.max(maxAcross, Math.abs(dx * uy - dy * ux));
-      });
-      var length = maxAlong - minAlong;
-      if (length >= 3 && maxAcross <= 2.0) {
-        component.forEach(function (point) {
-          var dx = point[0] - meanX, dy = point[1] - meanY;
-          if (Math.abs(dx * uy - dy * ux) <= 0.75) connectorPixels[point[2]] = 1;
-        });
-        return;
+    var holeRadius = Math.max(1.5, radius * 0.5);
+    for (var y = Math.ceil(cy - holeRadius); y <= Math.floor(cy + holeRadius); y++) {
+      for (var x = Math.ceil(cx - holeRadius); x <= Math.floor(cx + holeRadius); x++) {
+        var holeX = x - cx, holeY = y - cy;
+        if (holeX * holeX + holeY * holeY > holeRadius * holeRadius) continue;
+        if (isInk(black, x, y) || tracks.some(function (track) { return isInk(track, x, y); })) continue;
+        if ((isInk(black, x - 1, y) || isInk(black, x - 2, y)) &&
+            (isInk(black, x + 1, y) || isInk(black, x + 2, y)) &&
+            (isInk(black, x, y - 1) || isInk(black, x, y - 2)) &&
+            (isInk(black, x, y + 1) || isInk(black, x, y + 2))) {
+          holes++;
+        }
       }
-      if (!active[code] || !activeTrack) return;
-      var distance = Infinity;
-      component.forEach(function (point) {
-        for (var ty = Math.max(0, point[1] - 2); ty <= Math.min(HEIGHT - 1, point[1] + 2); ty++) {
-          for (var tx = Math.max(0, point[0] - 2); tx <= Math.min(WIDTH - 1, point[0] + 2); tx++) {
-            if (activeTrack[ty * STRIDE + (tx >> 3)] & (1 << (tx & 7))) continue;
-            var dx = tx - point[0], dy = ty - point[1];
-            distance = Math.min(distance, dx * dx + dy * dy);
-          }
+    }
+    if (!selected && holes * 20 >= component.length) continue;
+    // The dot's shoulder may extend just beyond the rail width. Restore
+    // that circular fringe from black artwork without filling the gaps
+    // between dots or replacing white background.
+    radius += 0.65;
+    if (selected && focused && focused.size >= component.length) continue;
+    var mask = selected ? bitmap() : gray;
+    for (var y = Math.ceil(cy - radius); y <= Math.floor(cy + radius); y++) {
+      for (var x = Math.ceil(cx - radius); x <= Math.floor(cx + radius); x++) {
+        if (!isInk(black, x, y) || isInk(labelInk, x, y)) continue;
+        if (owners[y * WIDTH + x] >= 0 && owners[y * WIDTH + x] !== owner) continue;
+        var dx = x - cx, dy = y - cy;
+        if (dx * dx + dy * dy <= radius * radius) pixel(mask, x, y);
+      }
+    }
+    if (selected) focused = {
+      center: [Math.round(cx), Math.round(cy)], size: component.length,
+      plane: encode(mask, 0, mask.length)
+    };
+  }
+  // Oakland Airport is a solid terminal dot on the airport connector,
+  // whose gray artwork plane also contains the Dublin label leaders.
+  // Its known center lets us dim the black dot without touching that plane.
+  var airport = positions["907409"];
+  if (airport) {
+    for (var y = -3; y <= 3; y++) {
+      for (var x = -3; x <= 3; x++) {
+        var px = airport[0] + x, py = airport[1] + y;
+        if (x * x + y * y <= 9 && isInk(black, px, py) && !isInk(labelInk, px, py)) {
+          pixel(gray, px, py);
         }
-      });
-      if (distance < bestDotDistance) { bestDot = componentIndex; bestDotDistance = distance; }
-    });
-    components.forEach(function (component, componentIndex) {
-      var keepDot = componentIndex === bestDot && bestDotDistance <= 4;
-      component.forEach(function (point) {
-        var touchesSelectedTrack = false, touchesOtherTrack = false;
-        for (var ti = 0; ti < allTracks.length; ti++) {
-          var track = allTracks[ti], touches = false;
-          var proximity = ti === activeTrackIndex ? 2 : 4;
-          for (var ty = Math.max(0, point[1] - proximity); ty <= Math.min(HEIGHT - 1, point[1] + proximity) && !touches; ty++) {
-            for (var tx = Math.max(0, point[0] - proximity); tx <= Math.min(WIDTH - 1, point[0] + proximity); tx++) {
-              if (!(track[ty * STRIDE + (tx >> 3)] & (1 << (tx & 7)))) { touches = true; break; }
-            }
-          }
-          if (touches) {
-            if (ti === activeTrackIndex) touchesSelectedTrack = true;
-            else touchesOtherTrack = true;
-          }
-        }
-        var keepConnector = connectorPixels[point[2]] && !touchesOtherTrack;
-        if (!touchesSelectedTrack && !keepConnector && !keepDot) pixel(grayDots, point[0], point[1]);
-      });
-    });
-  });
-  return encode(grayDots, 0, grayDots.length);
+      }
+    }
+  }
+  return { gray: encode(gray, 0, gray.length), focused: focused };
 }
 
 function nearestTrackPoint(encoded, center, target, radius) {
@@ -311,6 +390,36 @@ function nearestTrackPixel(encoded, center, radius) {
     }
   }
   return best;
+}
+
+function trackDirection(encoded, center, direction) {
+  if (!encoded || !center || !direction) return direction;
+  var length = Math.sqrt(direction[0] * direction[0] + direction[1] * direction[1]);
+  if (!length) return direction;
+  var source = sparsePixels(encoded);
+  var ux = direction[0] / length, uy = direction[1] / length;
+  var radius = 10;
+  var count = 0, sumX = 0, sumY = 0, xx = 0, yy = 0, xy = 0;
+  for (var y = Math.max(0, center[1] - radius); y <= Math.min(HEIGHT - 1, center[1] + radius); y++) {
+    for (var x = Math.max(0, center[0] - radius); x <= Math.min(WIDTH - 1, center[0] + radius); x++) {
+      if (source[y * STRIDE + (x >> 3)] & (1 << (x & 7))) continue;
+      var dx = x - center[0], dy = y - center[1];
+      if (dx * dx + dy * dy > radius * radius || dx * ux + dy * uy < -2) continue;
+      count++;
+      sumX += dx; sumY += dy;
+      xx += dx * dx; yy += dy * dy; xy += dx * dy;
+    }
+  }
+  if (count < 5) return direction;
+  xx -= sumX * sumX / count;
+  yy -= sumY * sumY / count;
+  xy -= sumX * sumY / count;
+  var separation = Math.sqrt((xx - yy) * (xx - yy) + 4 * xy * xy);
+  if (separation < (xx + yy) * 0.3) return direction;
+  var angle = Math.atan2(2 * xy, xx - yy) / 2;
+  var tx = Math.cos(angle), ty = Math.sin(angle);
+  if (tx * ux + ty * uy < 0) { tx = -tx; ty = -ty; }
+  return [tx, ty];
 }
 
 function stationTrackDot(blackEncoded, trackEncoded, center, target, radius) {
@@ -531,7 +640,7 @@ function columns(text, tracked) {
   return result;
 }
 
-function placeLabels(bytes, path, labels, detail, verticalText, grayBytes) {
+function placeLabels(bytes, path, labels, detail, verticalText, grayBytes, arrowBytes) {
   function fits(left, top, width, height) {
     if (left < 2 || top < 2 || left + width > WIDTH - 2 || top + height > HEIGHT - 2) return false;
     for (var y = top - 2; y < top + height + 2; y++) {
@@ -539,13 +648,14 @@ function placeLabels(bytes, path, labels, detail, verticalText, grayBytes) {
         var index = y * STRIDE + (x >> 3);
         var occupied = bytes[index] & path[index];
         if (grayBytes) occupied &= grayBytes[index];
+        if (arrowBytes) occupied &= arrowBytes[index];
         if (!(occupied & (1 << (x & 7)))) return false;
       }
     }
     return true;
   }
 
-  function place(label, ink, rotated, bold) {
+  function place(label, ink, rotated, bold, search) {
     var width = rotated ? 14 + (bold ? 1 : 0) : ink.length + (bold ? 1 : 0);
     var height = rotated ? ink.length : 14;
     var x = label.x, y = label.y;
@@ -553,8 +663,30 @@ function placeLabels(bytes, path, labels, detail, verticalText, grayBytes) {
     var cy = Math.max(2, Math.min(HEIGHT - height - 2, y - (height >> 1)));
     var offsets = rotated ? [[cx, y - height - 8], [cx, y + 8]] :
       [[x + 8, cy], [x - width - 8, cy], [cx, y + 8], [cx, y - height - 8]];
-    if (detail) offsets.push([x + 5, y + 5], [x - width - 5, y + 5],
+    if (detail || label.priority) offsets.push([x + 5, y + 5], [x - width - 5, y + 5],
       [x + 5, y - height - 5], [x - width - 5, y - height - 5]);
+    if (label.priority) {
+      offsets = offsets.map(function (offset) {
+        return [Math.max(2, Math.min(WIDTH - width - 2, offset[0])),
+          Math.max(2, Math.min(HEIGHT - height - 2, offset[1]))];
+      });
+    }
+    if (search) {
+      var best = null, bestDistance = Infinity;
+      for (var top = 2; top + height <= HEIGHT - 2; top += 2) {
+        for (var left = 2; left + width <= WIDTH - 2; left += 2) {
+          var nearX = Math.max(left, Math.min(left + width - 1, x));
+          var nearY = Math.max(top, Math.min(top + height - 1, y));
+          var dx = nearX - x, dy = nearY - y;
+          var distance = dx * dx + dy * dy;
+          if (distance < bestDistance && fits(left, top, width, height)) {
+            bestDistance = distance;
+            best = [left, top];
+          }
+        }
+      }
+      offsets = best ? [best] : [];
+    }
     return offsets.some(function (offset) {
       var left = offset[0], top = offset[1];
       if (!fits(left, top, width, height)) return false;
@@ -570,6 +702,19 @@ function placeLabels(bytes, path, labels, detail, verticalText, grayBytes) {
           }
         }
       });
+      if (search && grayBytes) {
+        var endX = Math.max(left, Math.min(left + width - 1, x));
+        var endY = Math.max(top, Math.min(top + height - 1, y));
+        var distance = Math.max(Math.abs(endX - x), Math.abs(endY - y));
+        if (distance > 8) {
+          for (var step = 1; step < distance - 1; step++) {
+            var px = Math.round(x + (endX - x) * step / distance);
+            var py = Math.round(y + (endY - y) * step / distance);
+            var pos = py * STRIDE + (px >> 3), bit = 1 << (px & 7);
+            if ((bytes[pos] & path[pos] & (arrowBytes ? arrowBytes[pos] : 255)) & bit) pixel(grayBytes, px, py);
+          }
+        }
+      }
       return true;
     });
   }
@@ -578,17 +723,30 @@ function placeLabels(bytes, path, labels, detail, verticalText, grayBytes) {
   labels.forEach(function (label) {
     var text = labelText(label.name);
     var variants = [text];
-    if (detail) {
-      var streets = text.split(/ *& */);
+    if (detail || label.priority) {
+      var compactName = label.priority ? text.replace(/\s*\((?:Northbound|Southbound|Eastbound|Westbound)\)$/i, "") : text;
+      if (compactName !== text) variants.push(compactName);
+      var streets = compactName.split(/ *& */);
+      if (label.priority && streets.length > 1) {
+        variants.push(streets.map(function (street) {
+          return street.replace(/\s+(?:St|Av|Ave|Dr|Rd|Blvd)$/i, "");
+        }).join(" & "));
+      }
       if (streets.length > 1) variants.push(streets[1]);
+      if (label.priority && streets.length > 1) variants.push(streets[0]);
       variants.push((streets[1] || text).slice(0, 7) + "..");
-      if (labels.length <= 3) variants.push((streets[1] || text).slice(0, 4) + "..");
+      if (label.priority || labels.length <= 3) variants.push((streets[1] || text).slice(0, 4) + "..");
     }
     var placed = variants.some(function (name) {
       var ink = columns(name, label.bold);
       return place(label, ink, verticalText, label.bold) ||
-        (detail && place(label, ink, !verticalText, label.bold));
+        ((detail || label.priority) && place(label, ink, !verticalText, label.bold));
     });
+    if (!placed && label.priority) {
+      var compact = columns(variants[variants.length - 1], label.bold);
+      placed = place(label, compact, verticalText, label.bold, true) ||
+        place(label, compact, !verticalText, label.bold, true);
+    }
     if (!placed) missing++;
   });
   return missing;
@@ -659,6 +817,7 @@ function line(req, pattern, names, selected, count) {
   var codes = pattern[4].split(",");
   var page = req.p || 0;
   var focus = page ? page - 1 : selected;
+  var bus = req.a === "SF" || req.a === "SM" || req.a === "AC" || req.a === "GG";
   var start = Math.max(0, Math.min(stops.length - count, focus - (count >> 1)));
   var group = page ? stops.slice(start, start + count) : shape.concat(stops);
   if (pattern[7]) group = group.concat([pattern[7]]);
@@ -703,10 +862,13 @@ function line(req, pattern, names, selected, count) {
     var outside = page && (index < start || index >= start + count);
     if (outside && !detail) return;
     var pos = project(point);
-    if (outside && (pos[0] < 4 || pos[0] >= WIDTH - 4 || pos[1] < 4 || pos[1] >= HEIGHT - 4)) return;
+    var priority = bus ? (index === focus ? 3 : index === selected ? 2 :
+      index === 0 || index === stops.length - 1 ? 1 : 0) : 0;
+    var margin = priority ? 0 : 4;
+    if (outside && (pos[0] < margin || pos[0] >= WIDTH - margin || pos[1] < margin || pos[1] >= HEIGHT - margin)) return;
     var skipped = !!(pattern[10] && pattern[10][index]);
-    var label = { x: pos[0], y: pos[1], name: names[codes[index]] || codes[index], bold: index === focus, gray: skipped };
-    if (outside) extra.push(label);
+    var label = { x: pos[0], y: pos[1], name: names[codes[index]] || codes[index], bold: index === focus, gray: skipped, priority: priority };
+    if (outside && !label.priority) extra.push(label);
     else if (index === focus) labels.unshift(label);
     else labels.push(label);
     var radius = page || !index || index === stops.length - 1 ? 3 : 1;
@@ -720,11 +882,6 @@ function line(req, pattern, names, selected, count) {
       }
     }
   });
-  var missing = placeLabels(dots, path, labels, page, eastWest, gray);
-  if (page && missing && count > 3) return line(req, pattern, names, selected, 3);
-  if (extra.length) placeLabels(dots, path, extra.filter(function (other) {
-    return !labels.some(function (label) { return label.x === other.x && label.y === other.y; });
-  }), true, eastWest, gray);
   var title = pattern[0] + " · " + pattern[1];
   var marker = project(pattern[7] || stops[focus]);
   var radius = 6;
@@ -738,13 +895,27 @@ function line(req, pattern, names, selected, count) {
   }
   var outlined = req.a === "BA" || req.a === "CT";
   var heading = pattern[8] || (!outlined && orderedDirections(shape, stops)[focus]);
-  var arrow = directionArrow(stops, focus, marker, path, dots, heading, radius,
+  var arrow = bus ? directionArrow(stops, focus, marker, path, dots, heading, radius, null, project, false) : null;
+  if (bus) {
+    labels.sort(function (a, b) { return b.priority - a.priority; });
+    labels = labels.filter(function (label, index) {
+      return !labels.slice(0, index).some(function (other) {
+        return label.name === other.name && label.x === other.x && label.y === other.y;
+      });
+    });
+  }
+  var missing = placeLabels(dots, path, labels, page, eastWest, gray, arrow);
+  if (page && missing && count > 3) return line(req, pattern, names, selected, 3);
+  if (extra.length) placeLabels(dots, path, extra.filter(function (other) {
+    return !labels.some(function (label) { return label.x === other.x && label.y === other.y; });
+  }), true, eastWest, gray, arrow);
+  if (!bus) arrow = directionArrow(stops, focus, marker, path, dots, heading, radius,
     outlined ? shape : null, project, outlined);
   var routeColor = Number(pattern[9]);
   if (!(routeColor >= 2 && routeColor <= 6)) routeColor = 0;
   var layers = [{ color: routeColor, bytes: path }, { color: 1, bytes: dots }];
   var hasSkipped = pattern[10] && pattern[10].some(function (value) { return !!value; });
-  if (hasSkipped) layers.push({ color: 7, bytes: gray, priority: true });
+  if (hasSkipped || bus && gray.some(function (byte) { return byte !== 255; })) layers.push({ color: 7, bytes: gray, priority: true });
   if (arrow && outlined) {
     layers.push({ color: 0, bytes: sparsePixels(arrow.fill), clear: 1 });
     layers.push({ color: 5, bytes: sparsePixels(arrow.outline) });
@@ -757,13 +928,15 @@ module.exports = {
   unpack: unpack,
   compositePlanes: compositePlanes,
   clearLabelPlane: clearLabelPlane,
+  avoidArrowOverlap: avoidArrowOverlap,
   mergePlanes: mergePlanes,
-  inactiveStationDotPlane: inactiveStationDotPlane,
+  bartStationDots: bartStationDots,
   directionPlane: directionPlane,
   directionFillPlane: function (center, direction, radius) { return directionPlane(center, direction, false, radius); },
   directionOutlinePlane: function (center, direction) { return directionPlane(center, direction, true); },
   nearestTrackPoint: nearestTrackPoint,
   nearestTrackPixel: nearestTrackPixel,
+  trackDirection: trackDirection,
   stationTrackDot: stationTrackDot,
   journey: function (req, pattern, names, selected, key) {
     return cachedTile(req, key, function () { return line(req, pattern, names, selected); });
