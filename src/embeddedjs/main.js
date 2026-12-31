@@ -829,9 +829,18 @@ function draw(fullMap) {
                           lineColor, ARRIVAL_TEXT_X, y);
         }
         if (a.q !== undefined && a.q !== null) {
-          render.drawText(a.scheduleMinStr, fontNarrow,
-                          off ? SUB_GRAY_DIM : GRAY,
-                          a.scheduleMinX, y + NARROW_Y_SHIFT);
+          const scheduleFg = off ? SUB_GRAY_DIM : GRAY;
+          if (a.scheduleMinStr === "Now") {
+            render.drawText("No", fontNarrow, scheduleFg,
+                            a.scheduleMinX + NOW_NO_X - NOW_X, y + NARROW_Y_SHIFT);
+            render.drawText("w", fontNarrow, scheduleFg,
+                            a.scheduleMinX + NOW_W_X - NOW_X, y + NARROW_Y_SHIFT);
+            render.fillRectangle(scheduleFg, a.scheduleMinX + NOW_SLIVER_X - NOW_X,
+                                 y + NARROW_Y_SHIFT + 3, 1, 14);
+          } else {
+            render.drawText(a.scheduleMinStr, fontNarrow, scheduleFg,
+                            a.scheduleMinX, y + NARROW_Y_SHIFT);
+          }
         }
         render.drawText(a.destText, fontSub, off ? SUB_GRAY_DIM : SUB_GRAY, ARRIVAL_TEXT_X, y + 26);
         y += ARRIVAL_ROW_H;
