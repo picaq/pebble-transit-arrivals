@@ -18,6 +18,47 @@ function project(route, point, i) {
     off: distance(point, pathPoint), pathPoint: pathPoint, heading: [dx, dy] };
 }
 
+function orderedStopGeometry(route, segments) {
+  var raw = [], previous = -Infinity, broken = {};
+  for (var i = 0; i < route.stops.length; i++) {
+    var hit = project(route, route.stops[i], segments[i]);
+    raw.push(hit);
+    if (hit.along < previous) broken[segments[i]] = 1;
+    previous = hit.along;
+  }
+  if (!Object.keys(broken).length) return null;
+
+  var far = false;
+  for (var j = 0; j < route.stops.length; j++) {
+    if (broken[segments[j]] && raw[j].off > 200) far = true;
+  }
+
+  var shape, points = [];
+  if (far) {
+    shape = route.stops.slice();
+    for (var k = 0; k < shape.length; k++) points[k] = k;
+  } else {
+    shape = [route.shape[0]];
+    var stopIndex = 0;
+    for (var segment = 0; segment < route.shape.length - 1; segment++) {
+      while (stopIndex < route.stops.length && segments[stopIndex] === segment) {
+        var stop = route.stops[stopIndex];
+        if (shape[shape.length - 1][0] !== stop[0] || shape[shape.length - 1][1] !== stop[1]) shape.push(stop);
+        points[stopIndex] = shape.length - 1;
+        stopIndex++;
+      }
+      shape.push(route.shape[segment + 1]);
+    }
+  }
+  route.shape = shape;
+  route.pattern[5] = shape;
+  route.meters = [0];
+  for (var n = 1; n < shape.length; n++) {
+    route.meters.push(route.meters[n - 1] + distance(shape[n - 1], shape[n]));
+  }
+  return points.map(function (index) { return route.meters[index]; });
+}
+
 function start(req, key, now) {
   var set = data[req.a], pattern = set && set.patterns[req.pattern];
   if (!pattern || String(pattern[0]).replace(/[^a-z0-9]/gi, "").toLowerCase() !== String(req.l).replace(/[^a-z0-9]/gi, "").toLowerCase()) {
@@ -35,7 +76,9 @@ function start(req, key, now) {
   for (var i = 1; i < shape.length; i++) {
     route.meters.push(route.meters[i - 1] + distance(shape[i - 1], shape[i]));
   }
-  route.calls = stops.map(function (stop, index) { return project(route, stop, segments[index]).along; });
+  route.calls = orderedStopGeometry(route, segments) || stops.map(function (stop, index) {
+    return project(route, stop, segments[index]).along;
+  });
   if (req.lastGps >= origin && req.lastGps < codes.length) route.selected = req.lastGps;
   route.along = route.calls[Math.max(origin, route.selected - 1)];
   return route;
@@ -74,8 +117,16 @@ function locate(route, fix, now) {
     samples.push({ ts: fix.ts, along: route.along });
     while (samples.length > 12 || fix.ts - samples[0].ts > 240000) samples.shift();
   }
-  while (route.selected + 1 < route.calls.length &&
-         route.along > route.calls[route.selected] + Math.max(45, fix.accuracy)) route.selected++;
+  while (route.selected + 1 < route.calls.length) {
+    var nextStop = route.selected + 1;
+    var nextAt = Math.abs(best.along - route.calls[nextStop]) <= 65 &&
+      distance(best.point, route.stops[nextStop]) <= 85;
+    var passed = route.along > route.calls[route.selected] + Math.max(45, fix.accuracy) &&
+      distance(best.point, route.stops[route.selected]) > 85;
+    if (nextAt) route.selected = nextStop;
+    else if (passed) route.selected = nextStop;
+    else break;
+  }
   return best;
 }
 
@@ -97,9 +148,13 @@ function frame(req, fix, now) {
   var route = current, gps = locate(route, fix, now);
   var last = route.codes.length - 1, selected = route.selected;
   if (req.pick && !req.track) selected = route.origin;
-  if (req.pick === -1) req.pick = Math.min(last + 1, selected + 2);
-  var pick = req.pick ? Math.min(last, Math.max(0, req.pick - 1)) : selected;
-  var target = req.d >= 0 && req.d <= last ? req.d : selected;
+  if (req.pick === -1) {
+    var atSelected = gps && !gps.detour && Math.abs(gps.along - route.calls[selected]) <= 65 &&
+      distance(gps.point, route.stops[selected]) <= 85;
+    req.pick = Math.min(last + 1, selected + (atSelected || !gps || gps.detour ? 2 : 1));
+  }
+  var pick = req.pick ? Math.min(last, Math.max(selected, req.pick - 1)) : selected;
+  var target = req.d >= route.origin && req.d <= last ? req.d : selected;
   function name(i) { return shortName(route.names[route.codes[i]] || route.codes[i]); }
   var onRoute = gps && !gps.detour;
   var at = onRoute && Math.abs(gps.along - route.calls[selected]) <= 65 &&
@@ -125,7 +180,7 @@ function frame(req, fix, now) {
     if (req.geo && !req.pick) {
       response = tiles.journey({ a: req.a, p: selected + 1, layer: layer }, pattern, route.names, selected, tileKey);
     } else {
-      var startIndex = req.pick ? Math.max(0, Math.min(route.origin, pick), pick - 5) : req.o === undefined ? Math.max(0, pick - 1) :
+      var startIndex = req.pick ? Math.max(0, pick - 5) : req.o === undefined ? Math.max(0, pick - 1) :
         Math.max(0, Math.min(last, req.o));
       response = { type: "map", a: req.a, title: (pattern[0] + " · " + pattern[1]).slice(0, 25),
         start: startIndex, total: last + 1, rows: route.codes.slice(startIndex, startIndex + 10)
