@@ -465,7 +465,7 @@ function stationTrackDot(blackEncoded, trackEncoded, center, target, radius) {
   return [Math.round(sumX / count), Math.round(sumY / count)];
 }
 
-function orderedDirections(shape, stops) {
+function orderedDirections(shape, stops, segments) {
   var n = shape.length - 1;
   if (n < 1 || shape === stops) return [];
   var cost = new Float64Array(n), next = new Float64Array(n);
@@ -493,6 +493,7 @@ function orderedDirections(shape, stops) {
   for (var k = 1; k < n; k++) if (cost[k] <= cost[last]) last = k;
   if (!isFinite(cost[last])) return [];
   for (var index = stops.length - 1; index >= 0; index--) {
+    if (segments) segments[index] = last;
     var from = shape[last], to = shape[last + 1];
     directions[index] = [to[0] - from[0], to[1] - from[1]];
     last = parents[index][last];
@@ -1049,8 +1050,11 @@ function line(req, pattern, names, selected, count) {
       radius = Math.max(3, Math.min(radius, Math.floor(distance - 5)));
     }
   }
-  var outlined = req.a === "BA" || req.a === "CT";
-  var heading = pattern[8] || (!outlined && orderedDirections(shape, stops)[focus]);
+  var outlined = req.tracking || req.a === "BA" || req.a === "CT";
+  var heading = pattern[8];
+  if (!heading || (!heading[0] && !heading[1])) {
+    heading = bus ? orderedDirections(shape, stops)[focus] : null;
+  }
   var arrow = directionArrow(stops, focus, marker, path, dots, heading, radius,
     outlined ? shape : null, project, outlined);
   if (bus) {
@@ -1074,15 +1078,16 @@ function line(req, pattern, names, selected, count) {
   var hasSkipped = pattern[10] && pattern[10].some(function (value) { return !!value; });
   if (hasSkipped || bus && gray.some(function (byte) { return byte !== 255; })) layers.push({ color: 7, bytes: gray, priority: true });
   if (arrow && outlined) {
-    layers.push({ color: 0, bytes: sparsePixels(arrow.fill), clear: 1 });
-    layers.push({ color: 5, bytes: sparsePixels(arrow.outline) });
+    if (!req.tracking) layers.push({ color: 0, bytes: sparsePixels(arrow.fill), clear: 1 });
+    layers.push({ color: 5, bytes: sparsePixels(arrow.outline), priority: 2 });
   } else if (arrow) layers.push({ color: 6, bytes: arrow });
   return tile(req, title, stops.length + 1, selected + 1, layers,
-    arrow ? null : marker, mapFooter(labelText(names[codes[focus]] || codes[focus])));
+    arrow || req.tracking ? null : marker, mapFooter(labelText(names[codes[focus]] || codes[focus])));
 }
 
 module.exports = {
   unpack: unpack,
+  orderedDirections: orderedDirections,
   compositePlanes: compositePlanes,
   clearLabelPlane: clearLabelPlane,
   avoidArrowOverlap: avoidArrowOverlap,
@@ -1096,6 +1101,7 @@ module.exports = {
   trackDirection: trackDirection,
   stationTrackDot: stationTrackDot,
   journey: function (req, pattern, names, selected, key) {
+    req.tracking = 1;
     return cachedTile(req, key, function () { return line(req, pattern, names, selected); });
   },
   network: function (req, title, grid) {

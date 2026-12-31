@@ -441,6 +441,11 @@ function railMap(req, journey) {
         if (arrowCenter) direction = hasNext ? [target[0] - arrowCenter[0], target[1] - arrowCenter[1]] :
           [arrowCenter[0] - target[0], arrowCenter[1] - target[1]];
       }
+      if (journey && !arrowCenter) {
+        arrowCenter = position;
+        direction = hasNext ? [target[0] - position[0], target[1] - position[1]] :
+          [position[0] - target[0], position[1] - target[1]];
+      }
       if (arrowCenter && direction && (direction[0] || direction[1])) {
         if (!hasNext && (!betweenStops || atFocusedDot)) {
           var incoming = mapTile.trackDirection(trackPlane, arrowCenter, [-direction[0], -direction[1]]);
@@ -453,8 +458,8 @@ function railMap(req, journey) {
         if (bart && tile[0] !== "San Francisco" && focusedOverlay) {
           focusedOverlay.plane = mapTile.avoidArrowOverlap(focusedLabel, labelRect, planes, arrowFill);
         }
-        if (atFocusedDot && arrowPlane && focusedDot.plane) overlays.push({ plane: focusedDot.plane, color: 0, clear: 1 });
-        if (arrowFill) overlays.push({ plane: arrowFill, color: 0, clear: 1 });
+        if (!journey && atFocusedDot && arrowPlane && focusedDot.plane) overlays.push({ plane: focusedDot.plane, color: 0, clear: 1 });
+        if (!journey && arrowFill) overlays.push({ plane: arrowFill, color: 0, clear: 1 });
         if (arrowPlane) overlays.push({ plane: arrowPlane, color: 5, bright: 1, priority: 2 });
       }
     }
@@ -472,7 +477,7 @@ function railMap(req, journey) {
     type: "map", a: req.a, title: page || !bart ? tile[0] : "BART · " + (evening ? "Evening" : "Daytime"),
     tile: 1, plane: current.plane, color: current.color, next: next,
     page: page, pages: journey ? pages.length : pages.length, zoom: zoom,
-    marker: overlays.some(function (overlay) { return overlay.bright; }) ? null : tile[2][station] || null,
+    marker: journey || overlays.some(function (overlay) { return overlay.bright; }) ? null : tile[2][station] || null,
     dim: bart && !!lineColor, selectedColor: bart && lineColor || undefined, bright: current.bright || undefined,
     clear: current.clear || undefined,
     footer: page ? "Up/Down · Back out" : "Sel: zoom"

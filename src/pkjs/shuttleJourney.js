@@ -138,6 +138,8 @@ function frame(req, fix, now) {
   var gps = position(session, fix, now);
   var status = progress(session, trip.index, gps, now);
   var selected = status.selected;
+  if (req.pick && !req.track) selected = trip.index;
+  if (req.pick === -1) req.pick = Math.min(last + 1, selected + 2);
   var pick = req.pick ? Math.min(last, Math.max(0, req.pick - 1)) : selected;
   var target = req.d >= 0 && req.d <= last ? req.d : selected;
   var call = calls[target];
@@ -169,11 +171,13 @@ function frame(req, fix, now) {
       response = tiles.journey({ a: trip.agency, p: selected + 1, layer: layer },
         pattern, session.names, selected, tileKey);
     } else {
-      var startIndex = req.o === undefined || req.pick ? Math.max(0, pick - 1) :
+      var startIndex = req.pick ? Math.max(0, Math.min(trip.index, pick), pick - 5) : req.o === undefined ? Math.max(0, pick - 1) :
         Math.max(0, Math.min(last, req.o));
       response = { type: "map", a: trip.agency, title: trip.title, start: startIndex,
         total: calls.length, rows: calls.slice(startIndex, startIndex + 10).map(function (c) { return c.name; }) };
     }
+    if (req.pick) response.current = selected;
+    response.origin = trip.index;
     response.selected = pick;
     response.footer = footer.slice(0, 25);
     response.tracking = 1;

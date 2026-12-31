@@ -352,6 +352,8 @@ function getJourney(req, fix, now) {
   var footer = footerFor(source, footerState, stops[selected], now,
     fixReason, live ? delay : 0);
   if (state === "uncertain") footer = "GPS · Progress held";
+  if (req.pick && !req.track) selected = 0;
+  if (req.pick === -1) req.pick = Math.min(stops.length, selected + 2);
   var destination = req.pick ? req.pick - 1 : Number(req.d);
   if (destination >= 0 && destination < stops.length) {
     var target = stops[destination];
@@ -371,7 +373,7 @@ function getJourney(req, fix, now) {
   if (req.pick) {
     destination = Math.max(0, Math.min(stops.length - 1, destination));
     footer = "Select: " + stops[destination].name;
-    pageStart = Math.max(0, destination - 1);
+    pageStart = Math.max(0, destination - 5);
     rows = stops.slice(pageStart, pageStart + PAGE_SIZE).map(function (stop) { return stop.name; });
   }
   var response = mapJourneyResponse("CT", title,
@@ -380,7 +382,13 @@ function getJourney(req, fix, now) {
     req.pick ? destination : visualIndex, rows, footer, source, state,
     live ? Math.round(delay / MINUTE) : 0,
     stops[selected].code, stops[selected].when + delay);
-  if (!req.pick) {
+  response.origin = req.pick ? 0 : visual.indexOf(originCode);
+  if (req.pick) response.current = selected;
+  else {
+    if (req.d !== undefined && stops[req.d]) {
+      response.destination = visual.indexOf(stops[req.d].code);
+      response.previous = req.d > 0 ? visual.indexOf(stops[req.d - 1].code) : -1;
+    }
     response.rows = visualRows;
     response.skip = skipMask;
     response.pickIndex = selected;
@@ -673,8 +681,10 @@ function getBartJourney(req, fix, now) {
     }
   }
 
+  if (req.pick && !req.track) selected = 0;
+  if (req.pick === -1) req.pick = Math.min(stops.length, selected + 2);
   var pick = req.pick ? Math.max(0, Math.min(stops.length - 1, Number(req.pick) - 1)) : -1;
-  var pageStart = pick >= 0 ? Math.max(0, pick - 1) : Math.max(0, selected - 1);
+  var pageStart = pick >= 0 ? Math.max(0, pick - 5) : Math.max(0, selected - 1);
   if (req.o !== undefined && pick < 0) pageStart = Math.max(0, Math.min(stops.length - 1, Number(req.o) || 0));
   var rows = [];
   for (var rowIndex = pageStart; rowIndex < stops.length && rows.length < PAGE_SIZE; rowIndex++) {
@@ -703,8 +713,10 @@ function getBartJourney(req, fix, now) {
     pageStart, stops.length, focus, rows, footer, source,
     source === "gps" ? (gpsAt ? "at" : "enroute") : "forecast",
     Math.round(delay / MINUTE), stops[selected].code, stops[selected].when + delay);
+  response.origin = 0;
+  if (req.pick) response.current = selected;
   if (source === "gps") response.lastGps = selected;
-  if (source === "gps" && req.d !== undefined) {
+  if (!req.pick && source === "gps" && req.d !== undefined) {
     var alertDestination = Math.max(0, Math.min(stops.length - 1, Number(req.d)));
     var alert = selected > alertDestination || (selected === alertDestination && gpsAt) ? 2 :
       (selected === alertDestination && selected > 0 ? 1 : 0);

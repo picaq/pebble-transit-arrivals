@@ -1,12 +1,13 @@
 # Transit maps
 
 Hold Select on an agency in the Agencies screen to open its network. Tap Select
-on an arrival to open its route diagram. When the route cursor is visible,
-its selected departure is used; otherwise the first visible arrival is used.
+on an arrival to open its route diagram. With an unlocked route cursor, Select first pins the departure. A second press opens its diagram. Without a selection, the first visible arrival is used.
 The current stop opens on the second row if there is a preceding stop,
 with a filled circle in the arrival line color and hollow circles for other
 stops. Up and Down scroll one stop at a time, including across page boundaries.
-The selected bold stop name uses one pixel less spacing between characters.
+The origin, destination and penultimate labels use the original selected-stop bold
+spacing, with glyph advances tightened by 1 px. The bold penultimate stop is slightly darker gray than other
+dimmed stops.
 Same-direction taps less than 160 ms apart advance one visible page. Select opens a line map for Muni, SamTrans, AC Transit, Golden Gate Transit, HCC and FCC, or the agency
 network for other routes. Back returns to the originating screen. Network maps start north-up. Select zooms in, Up/Down navigate
 previous/next quadrants, and Back zooms out. Back on the overview returns
@@ -49,7 +50,10 @@ opens the network. A missing bundled pattern shows map unavailable.
 
 Dynamic geographic route maps draw the focused stop in bold with one extra
 pixel of spacing between characters. Their direction arrow follows the local
-route geometry and points in travel order.
+route geometry and points in travel order. For a bus GPS fix accepted as on
+route, the marker uses its nearest projected point on the route so it remains
+on the street path; genuine detours keep the raw GPS position and measured
+heading. Stop arrival and distance checks continue to use the raw fix.
 
 For bus and shuttle arrows, `orderedDirections` matches the whole stop sequence
 to directed GTFS segments before rounding to screen pixels. It minimizes total
@@ -259,13 +263,36 @@ one-bit bitmap (2 KB). A single tinted bitmap draw replaces the per-span
 rectangle loop. The bitmap is released when leaving the agency overview.
 No extra font or bitmap resource is bundled.
 
+## Journey indicators
+
+Hold Down on an untracked linear map to choose a destination before GPS
+starts. Select confirms it and starts tracking. To start without choosing a
+destination first, hold Select; tracking starts and opens Destination at the
+next served stop. Use Up/Down to move the blue cursor, Select to confirm, or
+Back to cancel. The cursor moves independently of the filled progress dot. Keep the boarding stop bold while
+choosing. The phone marks bold and dim rows for each page. Current and
+destination stops are bold. Passed stops dim, and the last served stop
+before the destination is bold in a slightly darker gray until it becomes
+current. Caltrain
+maps the served stops back to the diagram including skipped stations. Hold Down during tracking from
+either view to edit the destination. Back cancels edits, returns from geography to the
+tracking list, or stops tracking from that list. Stopping returns to the
+route diagram with “Tracking off”. Hold Select there to restart.
+
+The pink crosshair aligned with the route line means journey tracking is enabled in
+either view. Its 14 px ring and 2 px strokes are centered over the route line.
+It stays visible while waiting for GPS. The geographic tracker
+uses a green outline and leaves the route and stop pixels visible through
+its center. When heading is unavailable it points in the route direction.
+
 ## BART and Caltrain journey destination
 
-Start tracking by holding Select on a train diagram. Tap Select to switch
-between the geographic view and the travel-order list. Hold Down during
-tracking to select a destination, use Up/Down to choose a station and tap
-Select to confirm. Both views show a destination ETA based on live
-predictions, GPS progress and the timetable. Back from geography returns
+On an untracked train diagram, hold Down to choose a destination before GPS
+starts. Select confirms the destination and starts tracking. Holding Select
+still starts tracking immediately and opens Destination at the next served
+station. Tap Select to switch between the geographic view and travel-order
+list. During tracking, hold Down to change the destination. Both views show a
+destination ETA based on live predictions, GPS progress and the timetable. Back from geography returns
 to the list. The pointy geographic arrow follows the GPS projection and the direction of the selected route
 when available and uses the next stopping point as a forecast otherwise.
 BART tracking uses the regional artwork and selects an overlapping journey
@@ -282,9 +309,10 @@ and tracking maps. Destination selection remains limited to served stations.
 ## Shuttle journey tracking
 
 Select the HCC or FCC departure, then hold Select on the diagram. Tap Select
-to switch views. Hold Down, browse and confirm a destination with Select.
+to switch views. Hold Down before tracking to choose a destination and
+start GPS tracking with Select. During tracking, hold Down to change it.
 The watch refreshes every 30 seconds and uses the rail tracking controls and
-alert levels. SamTrans 251 remains a bus diagram at shared Hillsdale.
+alert levels. Choosing 251 at shared Hillsdale starts a SamTrans journey from 341949.
 
 The phone matches the same run as the static diagram. All 11 HCC and 14 FCC
 runs have shape matches. A call index separates repeated Hillsdale visits,
@@ -297,7 +325,7 @@ The marker follows the actual position. Direction comes from course while
 moving or displacement between reliable fixes. Beyond 100 m or twice the
 reported uncertainty from the route, whichever is larger, show the detour
 position without snapping to the published path. With no heading there,
-use the position box. Hold progress between calls during a detour and
+use the selected stop’s route direction. Hold progress between calls during a detour and
 re-anchor within 85 m of a plausible stop in run order. A fix more than
 2.2 km from the shape falls back to the timetable. GPS alerts require
 proximity to the destination, never just an elapsed ETA.
@@ -309,8 +337,34 @@ uses the timetable plus observed delay otherwise. Forecast-only positions
 do not finish the journey. The map keeps the published route as context,
 not a guessed path through traffic.
 
-For Muni, SamTrans, AC Transit and Golden Gate Transit the bundle has stop
-order and geometry but no complete trip timing. The 251 fallback only covers
-two stops. GPS progress is feasible; offline ETAs require adding trip timings
-and preserving the selected bus trip identity from 511. Keep projection and
-arrival matching on the phone and reuse the rail tracker's frame cache.
+## Bus and Muni Metro journey tracking
+
+Hold Select on a bundled Muni, SamTrans, AC Transit or Golden Gate Transit
+diagram. The watch sends the displayed pattern index, including index zero.
+The phone checks the agency, line and boarding stop. Live-only diagrams
+without bundled geometry do not offer tracking. At shared Hillsdale, 251
+uses SamTrans stop 341949 even if the SamTrans agency toggle is off.
+
+The phone matches stops to shape segments in travel order, then measures
+distance along the shape. This distinguishes the outbound and return legs
+of 251. Fixes must be at most 60 seconds old and accurate to 80 m. The
+first fix can advance up to 600 m plus travel since starting. Subsequent
+fixes allow 100 m plus 35 m/s since the last accepted fix. A fix more than
+100 m or twice its uncertainty from the route, whichever is larger, holds
+progress. Detours within 1 km can show the phone position. With no usable
+fix the last selection stays in place and the footer says “Waiting for GPS”.
+
+On the untracked route diagram, hold Down to choose a destination before
+GPS starts. Press Select to confirm and begin tracking. During tracking, hold
+Down to change the destination. Select switches views. The footer counts remaining stops. The approach pulse needs
+at most 300 m remaining along the route. Arrival needs the correct stop
+in sequence, a fix within 85 m, and at most 65 m along the route from the
+stop. A missing GPS fix never triggers an alert. The bundled patterns do
+not include trip times, and the 251 timetable covers only two stops.
+Bus tracking makes no additional 511 requests. For a chosen destination,
+“Est” extrapolates remaining route distance using up to four minutes of
+observed progress, including time spent waiting. Require three fixes,
+at least one minute and 200 m of progress, an average of 1–30 m/s and
+40 m of movement over the last three fixes. Gaps over 90 seconds reset
+the sample window. Show stop count or GPS status when the estimate is
+unavailable. Future traffic and dwell times can change the estimate.

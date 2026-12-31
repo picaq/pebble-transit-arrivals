@@ -621,6 +621,87 @@ Preserving the trip ID while simplifying the local map request reduced the
 archive further to 40,891 B. The stop list launched on hardware with
 2,016 B native free, chunks 28,880/31,232 B and slots 35,600/38,896 B.
 
+### Intermittent startup slot-allocation failure (2026-12-31)
+
+The destination picker and additional bold labels increased the watch archive
+to 43,879 B. The user observed `fxMapArchive failed (in ArchivePebbleResource)`
+on the watch. This occurs before the application evaluates its map renderer.
+The earlier 40,891 B successful launch and 41,036 B failed launch suggested
+a narrow working range with the existing 5/38/30.5 KiB pools. A successful
+build is insufficient. Subsequent comparisons show that archive byte count
+alone is not a reliable release threshold:
+
+| Watch archive | Observation |
+| --- | --- |
+| 38,667 B preserved pre-tracking package | Stop list launched |
+| 40,322 B pushed main (34d4011), SDK 4.33.1 | Stop list launched on one install; user later reported the latest main also fails |
+| 40,463 B, 40,382 B and 40,255 B development builds | `fxMapArchive` fatal screen after install |
+| 40,133 B development build | User's installation log reached `Found mod "pebble.moddable.tech"`, then fixed slot allocation failure |
+
+The last trace sampled 8,444 B native free, 7,688/31,232 B chunks,
+11,200/38,896 B slots, 1,824/5,120 B stack, 356 keys and zero loaded
+modules immediately before `# Slot allocation: failed in fixed size heap`
+and `fxAbort memory full`. No application frame drew. The instrumentation
+sample is not the failed allocation's high-water mark. In SDK 4.33.1 the
+host logs `Found mod` after `new ArchiveResource()` returns, so mapping
+had completed in that run. Next the host constructs its globals, FFI and
+`ArchiveCompartment`, which copies intrinsic global properties and allocates
+functions and closures, and schedules import of the main module. The trace
+does not establish which of these post-mapping stages ran out of slots.
+The same failure on main means the new picker is not the sole explanation.
+
+Compare identical packages with the same VM pools, with and without a
+log listener, and use a fresh scratch app identity to separate persisted
+state from archive and host startup. The logger formats instrumentation in
+native C; it does not allocate XS slots directly. A changed archive can
+have different symbol and MAPS sizes despite a smaller overall byte count.
+Keep an exact known-good package and measure all memory pools after the
+first successful render and under load before claiming recovery.
+
+The refactor moves destination selection and styling masks to the phone,
+reusing the journey response and withholding GPS requests until destination
+confirmation. The watch retains only the small displayed page and pre-split
+bold labels. It restores pinned arrivals before the offline list, deferring
+the list until Back, so both records do not need to be decoded at startup.
+The phone's compact stop rows are now the retained watch rows; the watch
+no longer builds a second array and object tree with renamed fields. Only
+the selected stop is converted to the existing pin/arrival shape. Cached
+rows keep their existing storage format. This removes the duplicate row
+conversion and its peak slot cost. Header and stop labels share one font,
+identical line colors share the existing palette entries, and live and
+scheduled “Now” reuse the same drawing function.
+
+With logs attached, the exact 40,322 B remote main package (34d4011) was
+reinstalled and loaded 14 rows (1,197 B), reaching 35,584/38,896 B slots
+and 28,424/31,232 B chunks with 2,712 B native free. The 40,175 B development
+archive (498 symbols, 4,988 B MAPS payload) then booted successfully as both
+a fresh scratch app and normal Transit Minute. For the same 14-row, 1,197 B
+response in the normal app, the sample immediately after the response was
+34,112/38,896 B slots (1,472 B less than main), 28,192/31,232 B chunks
+and 2,732 B native free. Subsequent idle slots were 34,176 B. Startup stack
+reached 4,816/5,120 B, so shrinking the stack is particularly risky.
+No pool sizes changed. The user opened Muni 8AX arrivals (397 B), a linear
+route map, selected a destination and switched to the geographic journey.
+Two geographic refreshes completed with three color-plane responses of
+291, 819 and 1,367 B. The sampled geographic idle state was
+33,824/38,896 B slots, 13,296/31,232 B chunks and 2,680 B native free.
+The highest sampled slot use in this sequence was 37,520 B when opening
+arrivals; the user confirmed no crash. After the phone-side bus marker was
+changed to snap on-route GPS fixes to the route projection, the 40,175 B
+archive was installed again as normal Transit Minute. Its startup screenshot
+showed the stop list. The same-day exact-main package was installed first as
+Transit Minute OLD and also showed the stop list; the current branch build
+was then restored to normal Transit Minute and showed the stop list. These
+two later captures confirm launch only: they do not include a post-install
+route-tracking memory trace or a visual check of the corrected bus pointer.
+The observations establish successful boots and the earlier exercised map
+path, not the individual cause of the intermittent abort.
+
+Do not reclaim native memory by shrinking pools without measured peak
+usage. Build with the previously verified SDK 4.33.1 for comparable archive
+measurements; SDK 4.44 also introduced a phone permission manifest warning
+for the old app configuration.
+
 ### Shared bitmap for network and line maps
 
 Moving the legacy grid conversion to the phone and reusing the rail tile

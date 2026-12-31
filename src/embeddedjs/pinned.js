@@ -27,6 +27,17 @@ const KEY = "pin.v1";
 // 1.2–1.6 KB of free chunk to parse.
 const MAX_ARRIVALS = 6;
 
+function readRecord(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+
+function writeRecord(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+}
+
 // Short keys and positional arrays rather than named fields, for the same
 // reason the wire format uses them: this string is parsed on a 32 KB arena.
 //   { s: [agency, code, name, fav], t: fetchedAtMs, l: pinnedLine|0,
@@ -43,20 +54,8 @@ export function savePin(stop, arrivals, arrivalsAt, line) {
       a.push([x.line, x.dest, x.whenMs]);
     }
   }
-  try {
-    localStorage.setItem(KEY, JSON.stringify({
-      // fav rides along so a reopened screen shows the right Select hint
-      // instead of offering to favorite a stop that already is one.
-      s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
-      t: arrivalsAt,
-      l: line || 0,
-      a: a
-    }));
-  } catch (e) {
-    // Nothing to do and nothing worth failing the exit over: without this
-    // record the app simply opens on the nearby list next time, which is
-    // where it opened before this feature existed.
-  }
+  writeRecord(KEY, { s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
+    t: arrivalsAt, l: line || 0, a: a });
 }
 
 // Returns { stop, arrivals, arrivalsAt, line } shaped exactly as main.js's
@@ -64,14 +63,7 @@ export function savePin(stop, arrivals, arrivalsAt, line) {
 // tickArrivals() splices them on the first tick using the same threshold it
 // applies to live data, so there is no second rule to keep in step.
 export function loadPin() {
-  let p;
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return null;
-    p = JSON.parse(raw);
-  } catch (e) {
-    return null; // corrupt or half-written: treat as no pin
-  }
+  const p = readRecord(KEY);
   if (!p || !p.s || !p.a) return null;
   const arrivals = [];
   for (const x of p.a) {
@@ -127,27 +119,15 @@ export function saveRows(rows) {
   const r = [];
   for (let i = 0; i < rows.length && r.length < ROWS_MAX; i++) {
     const x = rows[i];
-    r.push([x.agency, x.code, x.name, x.sub, x.fav ? 1 : 0, x.dim ? 1 : 0, x.block ? 1 : 0, x.displayAgency || 0]);
+    r.push([x.a, x.c, x.n, x.s, x.f ? 1 : 0, x.m ? 1 : 0, x.b ? 1 : 0, x.d || 0]);
   }
   if (!r.length) return;
-  try {
-    localStorage.setItem(ROWS_KEY, JSON.stringify({ t: Date.now(), r: r }));
-  } catch (e) {
-    // Nothing to do: the app simply opens on an empty list next time, which is
-    // where it was before this existed.
-  }
+  writeRecord(ROWS_KEY, { t: Date.now(), r: r });
 }
 
 // Returns { rows, ageMin } shaped as setRowsFromResponse leaves them, or null.
 export function loadRows() {
-  let p;
-  try {
-    const raw = localStorage.getItem(ROWS_KEY);
-    if (!raw) return null;
-    p = JSON.parse(raw);
-  } catch (e) {
-    return null;
-  }
+  const p = readRecord(ROWS_KEY);
   if (!p || !p.r || !p.r.length) return null;
   // Rebuilt in the PHONE'S WIRE SHAPE, not the display shape, so the restored
   // list goes through setRowsFromResponse() exactly as a live response does —

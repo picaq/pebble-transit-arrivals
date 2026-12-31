@@ -37,7 +37,6 @@ import { savePin, loadPin, clearPin, saveRows, loadRows } from "./pinned";
 /* ---------------------------------------------------------------- render */
 
 const render = new Poco(screen);
-const fontHeader = new render.Font("Gothic-Bold", 18);
 const fontRow = new render.Font("Gothic-Bold", 18);
 const fontSub = new render.Font("Gothic-Regular", 14);
 // The agency code leading each list subtitle, so it reads as a label rather
@@ -62,7 +61,9 @@ const BLACK = render.makeColor(0, 0, 0);
 const WHITE = render.makeColor(255, 255, 255);
 const ACCENT = render.makeColor(0, 85, 255);   // header / selection
 const GRAY = render.makeColor(120, 120, 120);
+const PENULTIMATE_GRAY = render.makeColor(100, 100, 100);
 const SUB_GRAY = render.makeColor(60, 60, 60); // subtitles/destination text — higher contrast than GRAY
+const TRACKING_MARK = render.makeColor(255, 105, 180); // pink tracking crosshair
 // Every color has a dimmed twin: the same color at 50% opacity over the white
 // background, which is just the midpoint between it and white. Hue survives, so
 // a backgrounded Red is still recognisably red and the color coding never
@@ -115,18 +116,18 @@ function colorIndexForLine(line) {
 // their full name but draw in it. Unknown/absent codes fall back to the hash
 // above. Yellow is darkened so it stays readable on the white background.
 const LINE_COLOR_CODES = {
-  g: render.makeColor(0, 140, 60),
+  g: LINE_COLORS[2],
   y: render.makeColor(215, 170, 0),
-  r: render.makeColor(200, 30, 30),
-  o: render.makeColor(210, 110, 0),
-  b: render.makeColor(0, 90, 200)
+  r: LINE_COLORS[1],
+  o: LINE_COLORS[4],
+  b: LINE_COLORS[0]
 };
 const LINE_COLOR_CODES_DIM = {
-  g: dim50(0, 140, 60),
+  g: LINE_COLORS_DIM[2],
   y: dim50(215, 170, 0),
-  r: dim50(200, 30, 30),
-  o: dim50(210, 110, 0),
-  b: dim50(0, 90, 200)
+  r: LINE_COLORS_DIM[1],
+  o: LINE_COLORS_DIM[4],
+  b: LINE_COLORS_DIM[0]
 };
 
 // The agency code leading each list subtitle draws in that agency's own brand
@@ -270,7 +271,7 @@ const TRAIN_LABEL_GAP = render.getTextWidth(" ", fontLine);
 // room for the "…" busy indicator, which drawHeader() draws immediately after
 // the title and which must therefore fit inside the bar even at full width.
 const HEADER_PAD = 6;
-const HEADER_BUSY_W = render.getTextWidth("…", fontHeader) + 4;
+const HEADER_BUSY_W = render.getTextWidth("…", fontRow) + 4;
 const HEADER_TEXT_W = render.width - 2 * HEADER_PAD - HEADER_BUSY_W;
 const HINT_IS_FAV = "★ hold Up to unfavorite";
 const HINT_NOT_FAV = "Hold Up to ★ favorite";
@@ -317,7 +318,7 @@ const LONGPRESS_MS = 500;
 // moved to Select, which fights nothing, and leaving-while-pinned moved to a
 // two-button chord that cannot be confused with either.
 // Footer while a route cursor is showing, telling you what leaving will do.
-const HINT_SELECTED = "Sel: map · hold: pin";
+const HINT_SELECTED = "Sel: pin · next: map";
 // Shown once Select has committed the route: choosing is over, so the hint
 // turns to how to leave while keeping it.
 const HINT_PINNED = "Pinned · Up+Back to exit";
@@ -433,15 +434,6 @@ const state = {
   backHeld: false,            // Back is down right now  ┐ together they are
   upHeld: false,              // Up is down right now     ┘ the exit chord
   chordFired: false,          // the chord ran: swallow the release that follows
-  pinPending: false,          // in-flight guard for the pin-and-exit round trip
-  pinned: false,              // a stop is on the launcher right now, so a plain
-                              // Back off the list has something to clear
-  lastStop: null,             // the stop the last arrivals screen showed, kept
-                              // by closeArrivals so the second tap of a Back
-                              // double tap (which lands on the LIST) still
-                              // knows what it is pinning. The stop object only
-                              // — its arrivals are released, per playbook §B
-  lastLine: 0,                // the route its cursor was on, if any
   arrLimit: ARR_DEFAULT,       // how many arrivals we ask the phone for
   arrivalsPending: false,     // in-flight guard — see fetchArrivals()
   arrivalsStatus: "Loading…",
@@ -492,14 +484,10 @@ const state = {
 // parsing the next response beside it (playbook §B). Text fitting happens
 // lazily in draw() — fitVisibleRows().
 function setRowsFromResponse(list) {
-  state.rows = list.map(r => {
-    const row = {
-      agency: r.a, code: r.c, name: r.n, sub: r.s, fav: !!r.f, dim: !!r.m
-    };
-    if (r.d) row.displayAgency = r.d;
-    if (r.b) row.block = true;
-    return row;
-  });
+  // Keep the parsed phone rows in their compact wire shape. Copying every row
+  // into a second object tree briefly doubled slots during response handling
+  // and retained longer property names for the life of the list.
+  state.rows = list;
   if (state.sel >= state.rows.length) state.sel = Math.max(0, state.rows.length - 1);
   state.moreExhausted = false; // a full (re)load resets "load more" pagination
   state.morePage = 0;
@@ -511,7 +499,7 @@ function setRowsFromResponse(list) {
   // nearby block wearing its ★, and it is a row the phone handed over, so it
   // must count toward `off` or the next page skips a stop.
   let i = 0;
-  while (i < state.rows.length && state.rows[i].block) i++;
+  while (i < state.rows.length && state.rows[i].b) i++;
   state.moreOff = state.rows.length - i;
   clampScroll();
 }
@@ -526,7 +514,7 @@ function trimRetained() {
   const over = state.rows.length - LIST_RETAIN_MAX;
   if (over <= 0) return;
   let favCount = 0;
-  while (favCount < state.rows.length && state.rows[favCount].block) favCount++;
+  while (favCount < state.rows.length && state.rows[favCount].b) favCount++;
   // Never evict favorites, and always leave at least one nearby row.
   const drop = Math.min(over, state.rows.length - favCount - 1);
   if (drop <= 0) return;
@@ -560,14 +548,14 @@ function fitVisibleRows(end = state.top + VISIBLE_ROWS) {
         // string, so fitting the whole label would eat the token off exactly
         // the long names that most need it. Fit the NAME to what the star and
         // the token leave, and place them around it.
-        const cut = row.name.lastIndexOf(DIR_SEP);
-        row.token = cut > 0 ? row.name.slice(cut) : "";
-        row.titleX = 6 + (row.fav ? STAR_W : 0);
+        const cut = row.n.lastIndexOf(DIR_SEP);
+        row.token = cut > 0 ? row.n.slice(cut) : "";
+        row.titleX = 6 + (row.f ? STAR_W : 0);
         const tokenW = row.token ? render.getTextWidth(row.token, fontRow) : 0;
         row.title = ellipsize(
-          cut > 0 ? row.name.slice(0, cut) : row.name,
+          cut > 0 ? row.n.slice(0, cut) : row.n,
           fontRow,
-          LIST_TEXT_W - (row.fav ? STAR_W : 0) - tokenW
+          LIST_TEXT_W - (row.f ? STAR_W : 0) - tokenW
         );
         row.tokenX = row.titleX + render.getTextWidth(row.title, fontRow);
         // The subtitle is drawn in TWO pieces so the leading agency code can
@@ -575,10 +563,10 @@ function fitVisibleRows(end = state.top + VISIBLE_ROWS) {
         // here and fit the remainder to what's left. The phone always builds
         // the subtitle as agency + the rest ("SF · 320 m · IB · 14,49"), so
         // slicing the code's length off the front is exact.
-        const displayAgency = row.displayAgency || row.agency;
+        const displayAgency = row.d || row.a;
         row.agencyW = render.getTextWidth(displayAgency, fontAgency);
         row.subtitle = ellipsize(
-          row.sub.slice(displayAgency.length), fontSub, LIST_TEXT_W - row.agencyW
+          row.s.slice(displayAgency.length), fontSub, LIST_TEXT_W - row.agencyW
         );
       }
     } else if (row.title !== undefined) {
@@ -593,22 +581,31 @@ function fitVisibleRows(end = state.top + VISIBLE_ROWS) {
 }
 
 function clampScroll() {
-  if (state.sel < state.top) state.top = state.sel;
-  if (state.sel >= state.top + VISIBLE_ROWS) state.top = state.sel - VISIBLE_ROWS + 1;
-  if (state.top < 0) state.top = 0;
+  state.top = Math.max(0, scrollTop(state.sel, state.top, VISIBLE_ROWS));
+}
+
+function scrollTop(sel, top, visible) {
+  if (sel < top) return sel;
+  if (sel >= top + visible) return sel - visible + 1;
+  return top;
 }
 
 /* ------------------------------------------------------------------ draw */
 
 function drawHeader(title, busy) {
   render.fillRectangle(ACCENT, 0, 0, render.width, HEADER_H);
-  const w = render.getTextWidth(title, fontHeader);
+  if (state.mode === MODE_MAP && state.mapReq && state.mapReq.track) {
+    drawCircleMarker(TRACKING_MARK, 16, 7, false, ACCENT);
+    render.fillRectangle(TRACKING_MARK, 15, 5, 2, 18);
+    render.fillRectangle(TRACKING_MARK, 7, 13, 18, 2);
+  }
+  const w = render.getTextWidth(title, fontRow);
   const x = (render.width - w) >> 1;
-  render.drawText(title, fontHeader, WHITE, x, 4);
+  render.drawText(title, fontRow, WHITE, x, 4);
   // Refresh-pending indicator, drawn after the (still centered) title. "…"
   // because its glyph is proven in this font ("Loading…") — arrow glyphs
   // like ↻ are not in the Gothic tables and would render as a blank.
-  if (busy) render.drawText("…", fontHeader, WHITE, x + w + 4, 4);
+  if (busy) render.drawText("…", fontRow, WHITE, x + w + 4, 4);
 }
 
 // Truncation marker. A "." is several pixels narrower than a "…", and the
@@ -651,6 +648,12 @@ function drawHeaderBusy(title) {
   render.end();
 }
 
+function drawNow(color, x, y) {
+  render.drawText("No", fontNarrow, color, x + NOW_NO_X - NOW_X, y);
+  render.drawText("w", fontNarrow, color, x + NOW_W_X - NOW_X, y);
+  render.fillRectangle(color, x + NOW_SLIVER_X - NOW_X, y + 3, 1, 14);
+}
+
 function draw(fullMap) {
   // No frame freeze: the arrivals screen keeps drawing (and ticking) through a
   // refresh, exactly like the list. The old `if (state.refreshing) return;`
@@ -681,14 +684,14 @@ function draw(fullMap) {
         if (selected) render.fillRectangle(ACCENT, 0, y, render.width, ROW_H);
         // Dimmed rows (stop with nothing arriving) go gray;
         // selection stays white-on-accent so it's always readable.
-        const fg = selected ? WHITE : row.dim ? GRAY : BLACK;
-        const sub = selected ? WHITE : row.dim ? GRAY : SUB_GRAY;
+        const fg = selected ? WHITE : row.m ? GRAY : BLACK;
+        const sub = selected ? WHITE : row.m ? GRAY : SUB_GRAY;
         // The agency code takes its brand color, but only on an ordinary row:
         // selection is white-on-accent (a dark brand blue on the blue bar
         // would be unreadable) and a dimmed row stays uniformly gray, which is
         // the whole signal that nothing is arriving there.
-        const displayAgency = row.displayAgency || row.agency;
-        const agFg = selected || row.dim ? sub : (AGENCY_COLORS[displayAgency] || sub);
+        const displayAgency = row.d || row.a;
+        const agFg = selected || row.m ? sub : (AGENCY_COLORS[displayAgency] || sub);
         // Star: amber on any ordinary row, white when selected. It does NOT
         // gray out with a dimmed row — being a favorite has nothing to do with
         // whether a bus is coming, and the star is what you scan the list for.
@@ -702,7 +705,7 @@ function draw(fullMap) {
         // may have gone by" reads the same on both screens. Still white when
         // selected: a dark red on the accent bar would be unreadable, which is
         // why the amber gives way there too.
-        if (row.fav) {
+        if (row.f) {
           render.drawText(STAR, fontRow,
                           selected ? WHITE : (state.listText ? OFFLINE_MARK_RED : STAR_COLOR),
                           6, y + 2);
@@ -740,7 +743,7 @@ function draw(fullMap) {
     // Fit the stop name to the bar in-frame, once per stop (same lazy pattern
     // as fitVisibleRows — measurement is only safe inside begin()/end()).
     if (state.stop && state.stopTitle === undefined) {
-      state.stopTitle = ellipsize(state.stop.name, fontHeader, HEADER_TEXT_W);
+      state.stopTitle = ellipsize(state.stop.name, fontRow, HEADER_TEXT_W);
     }
     // Busy "…" while a refresh is in flight, so a full repaint (clock tick,
     // scroll) during the round trip keeps the indicator drawHeaderBusy stamped.
@@ -772,17 +775,17 @@ function draw(fullMap) {
           if (a.t) {
             a.trainX = ARRIVAL_TEXT_X + render.getTextWidth(a.trainText, fontLine) +
               TRAIN_LABEL_GAP;
-            const hasScheduleDiff = a.q !== undefined && a.q !== null;
+            const hasScheduleDiff = a.q != null;
             const lineBudget = hasScheduleDiff
               ? SCHEDULE_LINE_W - render.getTextWidth(a.trainText, fontLine) - TRAIN_LABEL_GAP
               : ARRIVAL_TEXT_W - render.getTextWidth(a.trainText, fontLine) - TRAIN_LABEL_GAP;
             a.lineText = ellipsize(a.line, fontAgency, lineBudget);
           } else {
             a.lineText = ellipsize(a.line, fontLine,
-              a.q !== undefined && a.q !== null ? SCHEDULE_LINE_W : ARRIVAL_TEXT_W);
+              a.q != null ? SCHEDULE_LINE_W : ARRIVAL_TEXT_W);
           }
           a.destText = ellipsize(a.dest, fontSub, ARRIVAL_TEXT_W);
-          if (a.q !== undefined && a.q !== null) {
+          if (a.q != null) {
             a.scheduleMinX = ARRIVAL_TEXT_X +
               (a.t
                 ? render.getTextWidth(a.trainText, fontLine) + TRAIN_LABEL_GAP +
@@ -805,9 +808,7 @@ function draw(fullMap) {
         if (a.min <= 0) {
           // Kerned split draw + stroke-completing sliver; see the NOW_*
           // constants. Allocation-free: fixed literals and constants.
-          render.drawText("No", fontNarrow, minFg, NOW_NO_X, y + NARROW_Y_SHIFT);
-          render.drawText("w", fontNarrow, minFg, NOW_W_X, y + NARROW_Y_SHIFT);
-          render.fillRectangle(minFg, NOW_SLIVER_X, y + NARROW_Y_SHIFT + 3, 1, 14);
+          drawNow(minFg, NOW_X, y + NARROW_Y_SHIFT);
         } else {
           const narrow = a.s || a.min > 99;
           const font = narrow ? fontNarrow : fontBig;
@@ -828,15 +829,10 @@ function draw(fullMap) {
           render.drawText(a.lineText, fontLine,
                           lineColor, ARRIVAL_TEXT_X, y);
         }
-        if (a.q !== undefined && a.q !== null) {
+        if (a.q != null) {
           const scheduleFg = off ? SUB_GRAY_DIM : GRAY;
           if (a.scheduleMinStr === "Now") {
-            render.drawText("No", fontNarrow, scheduleFg,
-                            a.scheduleMinX + NOW_NO_X - NOW_X, y + NARROW_Y_SHIFT);
-            render.drawText("w", fontNarrow, scheduleFg,
-                            a.scheduleMinX + NOW_W_X - NOW_X, y + NARROW_Y_SHIFT);
-            render.fillRectangle(scheduleFg, a.scheduleMinX + NOW_SLIVER_X - NOW_X,
-                                 y + NARROW_Y_SHIFT + 3, 1, 14);
+            drawNow(scheduleFg, a.scheduleMinX, y + NARROW_Y_SHIFT);
           } else {
             render.drawText(a.scheduleMinStr, fontNarrow, scheduleFg,
                             a.scheduleMinX, y + NARROW_Y_SHIFT);
@@ -956,7 +952,7 @@ function prepareArrivals(list) {
     // collapse every arrival onto the same instant.
     if (a.whenMs === undefined) a.whenMs = state.arrivalsAt + a.min * 60000;
     a.minStr = a.min <= 0 ? "Now" : String(a.min);
-    if (a.q !== undefined && a.q !== null) {
+    if (a.q != null) {
       const scheduleMin = Math.max(0, Math.round((a.q - Date.now()) / 60000));
       a.scheduleMinStr = scheduleMin <= 0 ? "Now" : String(scheduleMin);
     }
@@ -988,7 +984,7 @@ function tickArrivals() {
       a.min = m;
       a.minStr = m <= 0 ? "Now" : String(m);
     }
-    if (a.q !== undefined && a.q !== null) {
+    if (a.q != null) {
       const scheduleMin = Math.max(0, Math.round((a.q - now) / 60000));
       a.scheduleMinStr = scheduleMin <= 0 ? "Now" : String(scheduleMin);
     }
@@ -1143,11 +1139,7 @@ function fetchMore() {
         // never made the favorites block) and must show its star. It does not
         // disturb the cursor below: the phone's `off` counts rows handed over,
         // starred or not, so this advances by more.length either way.
-        const row = {
-          agency: r.a, code: r.c, name: r.n, sub: r.s, fav: !!r.f, dim: !!r.m
-        };
-        if (r.d) row.displayAgency = r.d;
-        state.rows.push(row);
+        state.rows.push(r);
       }
       state.moreOff += more.length; // cursor advances even when rows are evicted
       trimRetained();
@@ -1158,7 +1150,22 @@ function fetchMore() {
     });
 }
 
+function restorePinArrivals(pin, locked) {
+  state.arrivalsAt = pin.arrivalsAt;
+  state.arrivals = prepareArrivals(pin.arrivals);
+  if (locked && pin.line) {
+    setArrSel(findArrival(pin.line));
+    state.selLocked = state.arrSel >= 0;
+  }
+  state.offline = true;
+  tickArrivals();
+  state.arrivalsStatus = state.arrivals.length ? "" : "No live data";
+}
+
 function openArrivals(stop) {
+  // The list row uses compact phone wire keys; arrivals and pin storage keep
+  // the established stop shape, so make only the selected stop object.
+  stop = { agency: stop.a, code: stop.c, name: stop.n, fav: !!stop.f };
   state.mode = MODE_ARRIVALS;
   state.stop = stop;
   state.stopTitle = undefined;    // refitted in-frame by draw() (HEADER_TEXT_W)
@@ -1179,10 +1186,7 @@ function openArrivals(stop) {
   // survive the transition (draw() would stay gated forever).
   state.arrivalsPending = false;
   state.refreshing = false;
-  if (state.offlineFallbackTimer) {
-    Timer.clear(state.offlineFallbackTimer);
-    state.offlineFallbackTimer = null;
-  }
+  clearOfflineFallback();
   state.arrivalsStatus = "Loading…";
   // Opening the stop you pinned should show what you pinned, immediately —
   // including with no phone, where the fetch below cannot answer at all.
@@ -1192,11 +1196,7 @@ function openArrivals(stop) {
   const held = loadPin();
   if (held && held.stop.agency === stop.agency && held.stop.code === stop.code &&
       held.arrivals.length) {
-    state.arrivalsAt = held.arrivalsAt;
-    state.arrivals = prepareArrivals(held.arrivals);
-    state.offline = true;
-    tickArrivals();
-    state.arrivalsStatus = state.arrivals.length ? "" : "No live data";
+    restorePinArrivals(held, false);
   }
   draw();
   fetchArrivals();
@@ -1260,10 +1260,7 @@ function fetchArrivals() {
     .then(resp => {
       state.arrivalsPending = false;
       state.refreshing = false; // release the hold before any early return
-      if (state.offlineFallbackTimer) {
-        Timer.clear(state.offlineFallbackTimer);
-        state.offlineFallbackTimer = null;
-      }
+      clearOfflineFallback();
       if (state.mode !== MODE_ARRIVALS || state.stop !== requested) return;
       // Data landed — stamp the anchor BEFORE prepareArrivals (it derives each
       // arrival's whenMs from arrivalsAt) and clear any offline state.
@@ -1284,13 +1281,7 @@ function fetchArrivals() {
       if (state.arrTop >= state.arrivals.length) state.arrTop = 0;
       // Keep the cursor on the ROUTE it was on, wherever that route landed
       // in the refreshed list; drop it if that route is no longer running.
-      if (state.selLine) {
-        let at = -1;
-        for (let i = 0; i < state.arrivals.length; i++) {
-          if (state.selTrain && !state.selLocked ? state.arrivals[i].t === state.selTrain : state.arrivals[i].line === state.selLine) { at = i; break; }
-        }
-        setArrSel(at);
-      }
+      if (state.selLine) setArrSel(findArrival(state.selLine, state.selLocked ? null : state.selTrain));
       state.arrivalsStatus = state.arrivals.length ? "" : "No arrivals";
       // A stale-but-successful response needs its footer built here: the
       // offline text is normally produced by tickArrivals, which will not run
@@ -1301,10 +1292,7 @@ function fetchArrivals() {
     .catch(err => {
       state.arrivalsPending = false;
       state.refreshing = false; // release the hold before any early return
-      if (state.offlineFallbackTimer) {
-        Timer.clear(state.offlineFallbackTimer);
-        state.offlineFallbackTimer = null;
-      }
+      clearOfflineFallback();
       if (state.mode !== MODE_ARRIVALS || state.stop !== requested) return;
       if (state.arrivals.length) {
         // OFFLINE COUNTDOWN: the refresh (manual or auto) could not reach the
@@ -1336,6 +1324,12 @@ function stopRefreshTimer() {
   }
 }
 
+function clearOfflineFallback() {
+  if (state.offlineFallbackTimer) Timer.clear(state.offlineFallbackTimer);
+  state.offlineFallbackTimer = null;
+}
+
+
 // Set the current stop's favorite state on the phone (which owns the list).
 // We send the state we WANT, not a flip — see protocol.setFav. In-flight
 // guard so repeated triggers can't stack request cycles (playbook §B).
@@ -1347,7 +1341,16 @@ function toggleFav() {
     .then(resp => {
       state.favPending = false;
       stop.fav = !!resp.fav;
-      stop.title = undefined; // refit with/without the ★ on return
+      // The selected stop is a compact row copy, so mirror the phone's answer
+      // into the retained list row without keeping a second row reference.
+      for (let i = 0; i < state.rows.length; i++) {
+        const row = state.rows[i];
+        if (row.a === stop.agency && row.c === stop.code) {
+          row.f = stop.fav ? 1 : 0;
+          delete row.title;
+          break;
+        }
+      }
       if (state.stop === stop) {
         state.stopIsFav = stop.fav;
         draw(); // footer hint updates
@@ -1356,7 +1359,7 @@ function toggleFav() {
     .catch(() => { state.favPending = false; });
 }
 
-// Pin the route under the cursor. Holding Select does this, and it does NOT leave the
+// Pin the route under the cursor. Select does this, and it does NOT leave the
 // app: pinning and leaving are now separate acts (Up+Back leaves), because
 // every attempt to fold them into one Back gesture lost to the firmware.
 //
@@ -1365,7 +1368,6 @@ function toggleFav() {
 //      phone, and the thing that reopens this screen on the next launch.
 function pinRoute() {
   rememberStop();
-  state.pinned = true;
   // Commit the choice: the route stays highlighted and the rest stay dimmed,
   // but Up and Down go back to scrolling. Select NEVER exits the app — pinning
   // and leaving are separate acts (Up+Back leaves).
@@ -1389,15 +1391,19 @@ function pinRoute() {
 // stop, wander back to the list, quit, and the pin was silently gone. There is
 // exactly ONE way to unpin now: Back on the stop screen, where the pin is
 // visible and the press is unambiguous.
-function exitApp() {
-  if (state.pinPending) return;
-  watch.exit();
-}
 
 // Put the route cursor on `i`, or clear it with -1. Because the cursor picks a
 // ROUTE, moving it means moving to the next row whose line DIFFERS — stepping
 // row by row would visibly do nothing while it crossed the other departures of
 // the route already selected.
+function findArrival(line, train) {
+  for (let i = 0; i < state.arrivals.length; i++) {
+    const arrival = state.arrivals[i];
+    if (train ? arrival.t === train : arrival.line === line) return i;
+  }
+  return -1;
+}
+
 function setArrSel(i) {
   if (i < 0 || !state.arrivals.length) {
     state.arrSel = -1;
@@ -1409,10 +1415,7 @@ function setArrSel(i) {
   state.arrSel = i;
   state.selLine = state.arrivals[i].line;
   state.selTrain = state.stop && state.stop.agency === "CT" ? state.arrivals[i].t || "" : "";
-  if (state.arrSel < state.arrTop) state.arrTop = state.arrSel;
-  else if (state.arrSel >= state.arrTop + VISIBLE_ARRIVALS) {
-    state.arrTop = state.arrSel - VISIBLE_ARRIVALS + 1;
-  }
+  state.arrTop = scrollTop(state.arrSel, state.arrTop, VISIBLE_ARRIVALS);
 }
 
 // What a Back TAP means on the arrivals screen: put the route cursor away if
@@ -1425,8 +1428,6 @@ function backTap() {
     // else: the screen stays, so undoing a pin never also costs you the stop
     // you are reading. A second Back then returns to the list as usual.
     clearPin();
-    state.pinned = false;
-    state.lastStop = null;
     protocol.clearPin();   // fire and forget; the watch's record is the real one
     setArrSel(-1);
     state.pinMsg = "Unpinned";
@@ -1461,9 +1462,7 @@ function moveArrSel(dir) {
 // deliberately quitting still leaves nothing behind.
 function rememberStop() {
   if (!state.stop) return;
-  state.lastLine = state.selLine || 0;
-  state.lastStop = state.stop;
-  savePin(state.stop, state.arrivals, state.arrivalsAt, state.lastLine);
+  savePin(state.stop, state.arrivals, state.arrivalsAt, state.selLine || 0);
 }
 
 function closeArrivals() {
@@ -1477,11 +1476,7 @@ function closeArrivals() {
   // leaving; an abandoned request's late response is ignored by its identity
   // check, and its fallback must not fire against the list.
   state.refreshing = false;
-  if (state.offlineFallbackTimer) {
-    Timer.clear(state.offlineFallbackTimer);
-    state.offlineFallbackTimer = null;
-  }
-  draw();
+  clearOfflineFallback();
   // Launching straight onto a pinned stop means the nearby list was never
   // fetched: the settings ping runs refreshCurrent(), which on the arrivals
   // screen refreshes only the arrivals. Backing out then landed on an empty
@@ -1495,12 +1490,26 @@ function closeArrivals() {
   // Also refresh a list that came out of storage (state.listText): it is
   // frozen at whatever it was when saved, so landing back on it is exactly
   // the moment to ask for the current one.
+  if (!state.rows.length) restoreSavedRows();
+  draw();
   if ((!state.rows.length || state.listText) && !state.nearbyPending) {
     fetchNearby(false);
   }
 }
 
-function drawCircleMarker(color, x, y, filled) {
+// A pinned-stop boot does not need the cached list until the user leaves the
+// arrivals screen. Defer that second storage parse so its decoded rows never
+// overlap the pinned arrivals at startup; restore the same offline fallback
+// immediately on Back.
+function restoreSavedRows() {
+  const saved = loadRows();
+  if (!saved) return;
+  setRowsFromResponse(saved.rows);
+  state.status = "";
+  state.listText = SAVED_PREFIX + saved.ageMin + FIX_SUFFIX;
+}
+
+function drawCircleMarker(color, x, y, filled, inside) {
   for (let j = 0; j < AGENCY_CIRCLE.length; j++) {
     const width = AGENCY_CIRCLE[j];
     render.fillRectangle(color, x - (width >> 1), y + j, width, 1);
@@ -1508,7 +1517,7 @@ function drawCircleMarker(color, x, y, filled) {
   if (!filled) {
     for (let j = 0; j < AGENCY_CIRCLE_INNER.length; j++) {
       const width = AGENCY_CIRCLE_INNER[j];
-      render.fillRectangle(WHITE, x - (width >> 1), y + 2 + j, width, 1);
+      render.fillRectangle(inside || WHITE, x - (width >> 1), y + 2 + j, width, 1);
     }
   }
 }
@@ -1546,10 +1555,10 @@ function paintMapPlane(data, bytes) {
 }
 
 function prepareMapLabel(data) {
-  const index = data.selected - data.start;
-  if (!data.rows || index < 0 || index >= data.rows.length) return;
-  data.selectedGlyphs = Array.from(data.rows[index]);
-  data.selectedAdvances = data.selectedGlyphs.map(glyph => render.getTextWidth(glyph, fontRow) - 1);
+  if (!data.rows) return;
+  for (let i = 0; i < data.rows.length; i++) {
+    if (data.start + i === data.selected || (data.bold & (1 << i))) data.rows[i] = Array.from(data.rows[i]);
+  }
 }
 
 function drawMap() {
@@ -1573,30 +1582,37 @@ function drawMap() {
     if (index >= data.rows.length) break;
     const y = HEADER_H + i * MAP_ROW_H;
     const absolute = data.start + index;
+    const picking = state.mapReq.pick;
     const marked = absolute === data.selected;
     const skipped = !!(data.skip & (1 << index));
     if (absolute > 0) render.fillRectangle(color, 15, y, 2, 12);
     if (absolute + 1 < data.total) render.fillRectangle(color, 15, y + 12, 2, 12);
-    drawCircleMarker(skipped ? GRAY : color, 16, y + 5, marked);
-    const textColor = skipped || (data.tracking && absolute < data.selected) ? GRAY : BLACK;
-    if (marked && data.selectedGlyphs) {
+    drawCircleMarker(skipped ? GRAY : color, 16, y + 5, picking ? absolute === data.current : marked);
+    if (marked && picking) render.fillRectangle(ACCENT, 25, y, render.width - 25, MAP_ROW_H);
+    const textColor = marked && picking ? WHITE : skipped ? GRAY :
+      (data.previousMask & (1 << index)) ? PENULTIMATE_GRAY :
+      (data.dim & (1 << index)) ? GRAY : BLACK;
+    const row = data.rows[index];
+    if (typeof row !== "string") {
       let x = 29;
-      for (let j = 0; j < data.selectedGlyphs.length; j++) {
-        render.drawText(data.selectedGlyphs[j], fontRow, textColor, x, y + 2);
-        x += data.selectedAdvances[j];
+      for (let j = 0; j < row.length; j++) {
+        render.drawText(row[j], fontRow, textColor, x, y + 2);
+        x += render.getTextWidth(row[j], fontRow) - 1;
       }
-    } else render.drawText(data.rows[index], marked ? fontRow : fontSub, textColor, 29, y + (marked ? 2 : 4));
+    } else render.drawText(row, fontSub, textColor, 29, y + 4);
   }
-  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : !data.tracking && canTrack(state.mapReq) ? "Hold Sel: track trip" : data.footer || "Up/Down: scroll"), fontSub, SUB_GRAY, 4, render.height - 18);
+  render.drawText(state.mapStatus || (state.mapSaved ? "Saved map" : state.mapReq.pick ? data.footer : state.mapReq.track === 0 ? "Tracking off" :
+    !state.mapReq.track && canTrack(state.mapReq) ? "Hold Down: destination" : data.footer),
+    fontSub, SUB_GRAY, 4, render.height - 18);
 }
 
 function fetchMap(offset, targetTop) {
-  if (state.mapPending || !state.mapReq) return;
   const req = state.mapReq;
+  if (state.mapPending || !req) return;
   req.layer = 0;
   if (offset !== undefined) req.o = offset;
-  const storageKey = "routeMap.v4";
-  const key = req.c && !req.track ? JSON.stringify([req.a, req.c, req.l, req.dest, req.t, req.o,
+  const storageKey = "routeMap.v5";
+  const key = req.c && !req.track && !req.pick ? JSON.stringify([req.a, req.c, req.l, req.dest, req.t, req.o,
     new Date(req.scheduledAt || req.at).getHours() < 12 ? 0 : 1]) : "";
   state.mapPending = true;
   state.mapStatus = "";
@@ -1621,6 +1637,7 @@ function fetchMap(offset, targetTop) {
   function received(resp) {
     if (state.mapReq !== req) return;
     state.mapSaved = false;
+    if (req.pick) req.pick = resp.selected + 1;
     if (!resp.next && resp.tracking && resp.lastGps !== undefined) req.lastGps = resp.lastGps;
     if (resp.tile) {
       const bytes = Uint8Array.fromBase64(resp.plane);
@@ -1642,7 +1659,7 @@ function fetchMap(offset, targetTop) {
       }
     } else {
       state.mapData = resp;
-      if (!resp.tracking) {
+      if (!resp.tracking && !req.pick) {
         try { localStorage.setItem(storageKey, JSON.stringify({ key: key, data: resp })); } catch (e) {}
       }
       prepareMapLabel(resp);
@@ -1711,21 +1728,26 @@ function refreshJourney() {
 }
 
 function canTrack(req) {
-  return req && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l) ||
-    ((req.a === "HCC" || req.a === "FCC") && req.l !== "251"));
+  return req && req.c && (req.track || (state.mapData && state.mapData.trackable));
+}
+
+function releaseMap(fullMap) {
+  state.mapData = null;
+  if (fullMap) state.mapBitmap = state.mapPixels = null;
 }
 
 function toggleJourney() {
   const req = state.mapReq;
   if (state.mode !== MODE_MAP || state.mapPending || !canTrack(req)) return;
   stopRefreshTimer();
+  if (!req.track && state.mapData) req.pattern = state.mapData.pattern;
   req.track = req.track ? 0 : 1;
-  state.mapPixels = state.mapBitmap = null;
-  req.geo = req.pick = 0;
+  req.geo = 0;
+  req.pick = -req.track;
   req.d = req.alert = undefined;
   req.o = undefined;
   req.lastGps = undefined;
-  state.mapData = null;
+  releaseMap(true);
   fetchMap();
   if (req.track) state.refreshTimer = Timer.repeat(refreshJourney, 30000);
 }
@@ -1735,14 +1757,15 @@ function closeMap() {
   if (state.selTimer) { Timer.clear(state.selTimer); state.selTimer = null; }
   if (state.downTimer) { Timer.clear(state.downTimer); state.downTimer = null; }
   const req = state.mapReq;
-  if (req && req.track && (req.geo || req.pick)) {
-    if (state.mapPending) { state.refreshTimer = Timer.repeat(refreshJourney, 30000); return; }
-    req.geo = req.pick ? req.geo : 0;
-    req.pick = 0;
-    state.mapData = null;
-    if (!req.geo) { state.mapBitmap = state.mapPixels = null; }
-    fetchMap();
-    state.refreshTimer = Timer.repeat(refreshJourney, 30000);
+  if (req && (req.track || req.pick)) {
+    if (!state.mapPending) {
+      if (!req.geo && !req.pick) return toggleJourney();
+      if (!req.pick) req.geo = 0;
+      req.pick = 0;
+      releaseMap(!req.geo);
+      fetchMap();
+    }
+    if (req.track) state.refreshTimer = Timer.repeat(refreshJourney, 30000);
     return;
   }
   if (req && !req.c && req.p) {
@@ -1753,15 +1776,13 @@ function closeMap() {
   }
   if (req && !req.c && state.mapRouteReq) {
     state.mapReq = state.mapRouteReq;
-    state.mapData = null;
-    state.mapBitmap = state.mapPixels = null;
+    releaseMap(true);
     state.mapPending = false;
     state.mapSaved = false;
     fetchMap();
     return;
   }
-  state.mapData = null;
-  state.mapBitmap = state.mapPixels = null;
+  releaseMap(true);
   state.mapReq = null;
   state.mapRouteReq = null;
   state.mapPending = false;
@@ -1785,20 +1806,29 @@ function mapButton(type) {
   if (!data) { if (type === "select") fetchMap(); return; }
   if (state.mapPending) return;
   const req = state.mapReq;
-  if (req.track && req.pick) {
-    if (type === "select") { req.d = req.pick - 1; req.pick = req.alert = 0; }
-    else req.pick = Math.max(1, Math.min(data.total, req.pick + (type === "up" ? -1 : 1)));
+  if (req.pick) {
+    if (type === "select") {
+      req.d = req.pick - 1;
+      req.pick = req.alert = 0;
+      if (!req.track) {
+        req.track = 1;
+        req.lastGps = undefined;
+        state.refreshTimer = Timer.repeat(refreshJourney, 30000);
+      }
+      releaseMap(false);
+    } else {
+      req.pick = Math.max(1, Math.min(data.total, req.pick + (type === "up" ? -1 : 1)));
+    }
     fetchMap();
     return;
   }
   if (req.track && type === "select") {
     req.geo = req.geo ? 0 : 1;
-    state.mapData = null;
-    if (!req.geo) { state.mapBitmap = state.mapPixels = null; }
+    releaseMap(!req.geo);
     fetchMap();
     return;
   }
-  if (req.track && req.geo) return;
+  if (req.geo) return;
   if (data.tile) {
     let page = data.page;
     if (!page && type === "select") page = data.zoom;
@@ -1938,7 +1968,6 @@ new Button({
         state.selTimer = null;
         if (state.mode === MODE_AGENCIES && !state.chordFired) agencySelectTap();
         else if (state.mode === MODE_MAP && !state.chordFired) mapButton("select");
-        else if (state.mode === MODE_ARRIVALS && !state.chordFired) openMap();
       }
       if (type === "down" && state.downTimer) {
         Timer.clear(state.downTimer);
@@ -1996,22 +2025,23 @@ new Button({
       } else if (type === "back") {
         // Back leaves, and leaving from the root means done — the launcher
         // line goes with it (exitApp). To leave and KEEP it, use the chord.
-        exitApp();
+        watch.exit();
       }
     } else if (state.mode === MODE_MAP) {
-      if (type === "select" && canTrack(state.mapReq)) {
+      if (type === "select" && canTrack(state.mapReq) && !state.mapReq.pick) {
         if (!state.selTimer && !state.mapPending) state.selTimer = Timer.set(() => {
           state.selTimer = null;
           toggleJourney();
         }, LONGPRESS_MS);
-      } else if (type === "down" && state.mapReq && state.mapReq.track && !state.mapReq.pick) {
+      } else if (type === "down" && state.mapReq && canTrack(state.mapReq) &&
+          !state.mapReq.pick && state.mapData && (state.mapReq.track || !state.mapData.tile)) {
         if (!state.downTimer && !state.mapPending && state.mapData) state.downTimer = Timer.set(() => {
           state.downTimer = null;
           const req = state.mapReq;
-          req.pick = (req.d === undefined ?
-            (state.mapData.pickIndex === undefined ? state.mapData.selected : state.mapData.pickIndex) : req.d) + 1;
-          state.mapData = null;
-          state.mapBitmap = state.mapPixels = null;
+          req.o = undefined;
+          if (!req.track) req.pattern = state.mapData.pattern;
+          req.pick = req.d === undefined ? -1 : req.d + 1;
+          releaseMap(true);
           fetchMap();
         }, LONGPRESS_MS);
       } else if (type !== "back") mapButton(type);
@@ -2024,20 +2054,13 @@ new Button({
       } else if (type === "up" || type === "down") {
         state.agencySel = Math.max(0, Math.min(state.agencyRows.length - 1,
           state.agencySel + (type === "up" ? -1 : 1)));
-        if (state.agencySel < state.agencyTop) state.agencyTop = state.agencySel;
-        else if (state.agencySel >= state.agencyTop + VISIBLE_AGENCIES) {
-          state.agencyTop = state.agencySel - VISIBLE_AGENCIES + 1;
-        }
+        state.agencyTop = scrollTop(state.agencySel, state.agencyTop, VISIBLE_AGENCIES);
         draw();
       }
     } else {
       if (type === "select") {
-        if (state.selLine) {
-          if (!state.selTimer) state.selTimer = Timer.set(() => {
-            state.selTimer = null;
-            if (state.mode === MODE_ARRIVALS && state.selLine) pinRoute();
-          }, LONGPRESS_MS);
-        } else openMap();
+        if (state.selLine && !state.selLocked) pinRoute();
+        else openMap();
       } else if (type === "back") {
         // Nothing on press — Back resolves on RELEASE (see the top of
         // this handler), which is what leaves room for Up to join it and
@@ -2131,48 +2154,15 @@ state.status = watch.connected.app ? "Connecting…" : "Waiting for phone…";
 // The last list this watch saw, restored before the phone is asked anything.
 // With Bluetooth off the phone cannot answer at all, so without this the list
 // screen was simply empty — the pinned stop was remembered and nothing else.
-const saved = loadRows();
-if (saved) {
-  setRowsFromResponse(saved.rows);
-  state.status = "";
-  state.listText = SAVED_PREFIX + saved.ageMin + FIX_SUFFIX;
-}
-
-const pin = loadPin();
-if (pin && pin.arrivals.length) {
-  state.pinned = true;
-  state.mode = MODE_ARRIVALS;
-  state.stop = pin.stop;
-  state.stopIsFav = pin.stop.fav;
-  state.lastStop = pin.stop;
-  state.lastLine = pin.line;
-  state.arrivalsAt = pin.arrivalsAt;
-  state.arrivals = prepareArrivals(pin.arrivals);
-  // Restore the route cursor onto the line you pinned, so the screen comes
-  // back in the state you left it rather than silently widening to the whole
-  // stop while the launcher still shows one route.
-  if (pin.line) {
-    for (let i = 0; i < state.arrivals.length; i++) {
-      if (state.arrivals[i].line === pin.line) {
-        setArrSel(i);
-        // COMMITTED, not mid-choice. Without this the route came back looking
-        // unpinned on every launch: the cursor showed but Up/Down moved it and
-        // the footer offered to pin something that already was pinned. A pin
-        // is meant to survive leaving — that is the whole point of it.
-        state.selLocked = true;
-        break;
-      }
-    }
-  }
-  // Age the stored minutes to now BEFORE the first frame — prepareArrivals
-  // computed each `min` from a stamp that may be hours old.
-  state.offline = true;
-  tickArrivals();
-  state.arrivalsStatus = state.arrivals.length ? "" : "No live data";
-  // The pinned copy is a starting point, not the answer: openArrivals'
-  // machinery (fetch + the 60 s refresh timer) still has to run, and it does
-  // when the phone announces itself (protocol.onSettingsChanged below).
-  state.refreshTimer = Timer.repeat(fetchArrivals, 60000);
+{
+  const pin = loadPin();
+  if (pin && pin.arrivals.length) {
+    state.mode = MODE_ARRIVALS;
+    state.stop = pin.stop;
+    state.stopIsFav = pin.stop.fav;
+    restorePinArrivals(pin, true);
+    state.refreshTimer = Timer.repeat(fetchArrivals, 60000);
+  } else restoreSavedRows();
 }
 draw();
 
