@@ -288,7 +288,7 @@ function bartRouteSequence(req, station) {
     });
   }
   var wantedTrip = req.v === undefined ? "" : String(req.v);
-  var best = null;
+  var best = null, bestScore = -Infinity;
   for (var i = 0; i < bartJourneyData.trips.length; i++) {
     var trip = bartJourneyData.trips[i];
     if (routeIndexes.indexOf(trip[1]) < 0) continue;
@@ -296,7 +296,13 @@ function bartRouteSequence(req, station) {
     var stopIndex = codes.indexOf(station);
     if (stopIndex < 0) continue;
     if (wantedTrip && String(trip[0]) === wantedTrip) return { codes: codes, stopIndex: stopIndex };
-    if (!best) best = { codes: codes, stopIndex: stopIndex };
+    var terminal = normalize(maps.BA.names[codes[codes.length - 1]]);
+    var matchesTerminal = destination && terminal && (terminal.indexOf(destination) === 0 || destination.indexOf(terminal) === 0);
+    var score = (matchesTerminal ? 1000 : 0) + codes.length;
+    if (score > bestScore) {
+      bestScore = score;
+      best = { codes: codes, stopIndex: stopIndex };
+    }
   }
   return best;
 }
@@ -315,13 +321,25 @@ function caltrainSkippedCodes(trainNo, station) {
 
 function railMap(req, journey) {
   var bart = req.a === "BA";
-  var hour = new Date().getHours();
+  var hour = new Date(Number(req.scheduledAt || req.at) || Date.now()).getHours();
   var clockPeriod = hour >= 21 || hour < 4 ? 1 : 0;
   var period = bart && (req.mapPeriod === 0 || req.mapPeriod === 1) ? req.mapPeriod : clockPeriod;
-  var evening = period === 1;
-  var pages = bart ? require("./bartMapData")[period] : require("./caltrainMapData");
-  if (bart && !journey && pages.length > 12) pages = pages.slice(0, 12);
   var station = String(req.m || "").replace(/-[NS]$/, "");
+  var colorByLine = { red: 2, orange: 3, yellow: 4, green: 5, blue: 6 };
+  var requestedColor = Number(req.lineColor) || { r: 2, o: 3, y: 4, g: 5, b: 6 }[req.k] ||
+    colorByLine[String(req.l || "").replace(/-[NS]$/i, "").toLowerCase()] || 0;
+  var bartPages = bart ? require("./bartMapData") : null;
+  if (bart && !journey && requestedColor >= 2 && requestedColor <= 6 && station) {
+    function hasTrack(tiles) {
+      return tiles.slice(1, 12).some(function (tile) {
+        return tile[2][station] && mapTile.nearestTrackPixel(tile[1][requestedColor - 1], tile[2][station], 14);
+      });
+    }
+    if (!hasTrack(bartPages[period]) && hasTrack(bartPages[1 - period])) period = 1 - period;
+  }
+  var evening = period === 1;
+  var pages = bart ? bartPages[period] : require("./caltrainMapData");
+  if (bart && !journey && pages.length > 12) pages = pages.slice(0, 12);
   var focus = station || require("./railMapLocation").findNearestStation(req.a, req.lat, req.lon);
   var zoom = bart ? pages.findIndex(function (tile) { return tile[0] === "San Francisco"; }) : 1;
   var bestDistance = Infinity;
@@ -336,10 +354,9 @@ function railMap(req, journey) {
   var page = req.p === undefined ? zoom : Math.max(0, Math.min(pages.length - 1, Math.floor(Number(req.p) || 0)));
   var tile = pages[page];
   var planes = tile[1];
-  var station = String(req.m || "").replace(/-[NS]$/, "");
   var sequence = bart && req.tripCodes ? { codes: req.tripCodes, stopIndex: Number(req.tripIndex) || 0 } :
     bart && req.l ? bartRouteSequence(req, station) : null;
-  var lineColor = Number(req.lineColor) || 0;
+  var lineColor = bart ? requestedColor : Number(req.lineColor) || 0;
   if (!(lineColor >= 2 && lineColor <= 6)) lineColor = 0;
   if (!bart && req.t) {
     var ctIndex = maps.CT.trains[String(req.t)];
@@ -353,20 +370,9 @@ function railMap(req, journey) {
       lineColor = 2;
     }
   }
-  if (bart && req.l) {
-    lineColor = lineColor || { r: 2, o: 3, y: 4, g: 5, b: 6 }[req.k] || 0;
-    if (!lineColor) {
-      var requestedLine = String(req.l || "").replace(/-[NS]$/i, "").toLowerCase();
-      for (var routeIndex = 0; routeIndex < bartJourneyData.routes.length; routeIndex++) {
-        var routeInfo = bartJourneyData.routes[routeIndex];
-        if (routeInfo[0].toLowerCase() === requestedLine) {
-          lineColor = routeInfo[3];
-          break;
-        }
-      }
-    }
-  }
   var overlays = [];
+  var focusedDot = null;
+  var focusedOverlay = null;
   var position = tile[2][station];
   var labelRect = tile[3] && tile[3][station];
   var focusedLabel = tile[5] && tile[5][station];
@@ -387,16 +393,17 @@ function railMap(req, journey) {
     var skippedDots = mapTile.mergePlanes(dotMasks);
     if (skippedDots) overlays.push({ plane: skippedDots, color: 7, priority: true });
   }
-  if (bart && lineColor && sequence && planes[0]) {
-    var activeTrack = planes[lineColor - 1];
-    var inactiveDots = mapTile.inactiveStationDotPlane(planes[0], tile[2], sequence.codes,
-      tile[3], activeTrack, planes.slice(1, 6), lineColor - 2);
-    if (inactiveDots) overlays.push({ plane: inactiveDots, color: 7, priority: true });
+  if (bart && lineColor && planes[0]) {
+    var dots = mapTile.bartStationDots(planes[0], tile[2], sequence ? sequence.codes : Object.keys(tile[2]),
+      tile[3], planes.slice(1, 6), lineColor - 2, station);
+    focusedDot = dots.focused;
+    if (dots.gray) overlays.push({ plane: dots.gray, color: 7, priority: true });
   }
   if (lineColor && position && labelRect && focusedLabel) {
     var clearLabel = mapTile.clearLabelPlane(labelRect);
     if (clearLabel) overlays.push({ plane: clearLabel, color: 0, clear: 1 });
-    overlays.push({ plane: focusedLabel, color: 1, priority: true });
+    focusedOverlay = { plane: focusedLabel, color: 1, priority: 3 };
+    overlays.push(focusedOverlay);
   }
   if (lineColor && position && sequence) {
     var hasNext = sequence.stopIndex + 1 < sequence.codes.length;
@@ -419,25 +426,41 @@ function railMap(req, journey) {
       var to = req.to && tile[4] && tile[4][String(req.to).replace(/-[NS]$/, "")];
       var fraction = Number(req.fraction);
       var trackPlane = lineColor >= 1 && lineColor <= 6 ? planes[lineColor - 1] : null;
-      if (from && to && isFinite(fraction) && trackPlane) {
+      var betweenStops = from && to && isFinite(fraction) && trackPlane;
+      var atFocusedDot = focusedDot && (!betweenStops ||
+        (fraction <= 0 && String(req.from).replace(/-[NS]$/, "") === station) ||
+        (fraction >= 1 && String(req.to).replace(/-[NS]$/, "") === station));
+      if (betweenStops && !atFocusedDot) {
         fraction = Math.max(0, Math.min(1, fraction));
         var projected = [Math.round(from[0] + (to[0] - from[0]) * fraction),
           Math.round(from[1] + (to[1] - from[1]) * fraction)];
         arrowCenter = mapTile.nearestTrackPixel(trackPlane, projected, 24);
         direction = [to[0] - from[0], to[1] - from[1]];
       } else {
-        arrowCenter = mapTile.stationTrackDot(planes[0], trackPlane, position, target, 14);
+        arrowCenter = atFocusedDot ? focusedDot.center : mapTile.stationTrackDot(planes[0], trackPlane, position, target, 14);
         if (arrowCenter) direction = hasNext ? [target[0] - arrowCenter[0], target[1] - arrowCenter[1]] :
           [arrowCenter[0] - target[0], arrowCenter[1] - target[1]];
       }
+      if (journey && !arrowCenter) {
+        arrowCenter = position;
+        direction = hasNext ? [target[0] - position[0], target[1] - position[1]] :
+          [position[0] - target[0], position[1] - target[1]];
+      }
       if (arrowCenter && direction && (direction[0] || direction[1])) {
-        var rayTarget = [arrowCenter[0] + direction[0], arrowCenter[1] + direction[1]];
-        var track = trackPlane ? mapTile.nearestTrackPoint(trackPlane, arrowCenter, rayTarget, 12) : null;
-        if (track) direction = [track[0] - arrowCenter[0], track[1] - arrowCenter[1]];
+        if (!hasNext && (!betweenStops || atFocusedDot)) {
+          var incoming = mapTile.trackDirection(trackPlane, arrowCenter, [-direction[0], -direction[1]]);
+          direction = [-incoming[0], -incoming[1]];
+        } else {
+          direction = mapTile.trackDirection(trackPlane, arrowCenter, direction);
+        }
         var arrowFill = mapTile.directionFillPlane(arrowCenter, direction);
         var arrowPlane = mapTile.directionOutlinePlane(arrowCenter, direction);
-        if (arrowFill) overlays.push({ plane: arrowFill, color: 0, clear: 1 });
-        if (arrowPlane) overlays.push({ plane: arrowPlane, color: 5, bright: 1 });
+        if (bart && tile[0] !== "San Francisco" && focusedOverlay) {
+          focusedOverlay.plane = mapTile.avoidArrowOverlap(focusedLabel, labelRect, planes, arrowFill);
+        }
+        if (!journey && atFocusedDot && arrowPlane && focusedDot.plane) overlays.push({ plane: focusedDot.plane, color: 0, clear: 1 });
+        if (!journey && arrowFill) overlays.push({ plane: arrowFill, color: 0, clear: 1 });
+        if (arrowPlane) overlays.push({ plane: arrowPlane, color: 5, bright: 1, priority: 2 });
       }
     }
   }
@@ -454,7 +477,7 @@ function railMap(req, journey) {
     type: "map", a: req.a, title: page || !bart ? tile[0] : "BART · " + (evening ? "Evening" : "Daytime"),
     tile: 1, plane: current.plane, color: current.color, next: next,
     page: page, pages: journey ? pages.length : pages.length, zoom: zoom,
-    marker: overlays.some(function (overlay) { return overlay.bright; }) ? null : tile[2][station] || null,
+    marker: journey || overlays.some(function (overlay) { return overlay.bright; }) ? null : tile[2][station] || null,
     dim: bart && !!lineColor, selectedColor: bart && lineColor || undefined, bright: current.bright || undefined,
     clear: current.clear || undefined,
     footer: page ? "Up/Down · Back out" : "Sel: zoom"

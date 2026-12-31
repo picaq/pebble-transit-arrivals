@@ -244,14 +244,12 @@ foreground on the phone, or `pebble install` fails with
 |---|---|---|
 | Up | Move selection (refresh nearby stops if already at top). **Hold to open Agencies** | Scroll up (refresh if already at top); with a route cursor showing, move it to the previous route. **Hold to favorite/unfavorite** |
 | Down | Move selection (load more stops if already at the bottom) | Scroll down (load more arrivals at the bottom); with a cursor showing, move it to the next route. **Hold to show the cursor** |
-| Select | Open stop’s arrivals | Tap to open route map. With a cursor showing, hold to pin the route. |
+| Select | Open stop’s arrivals | With the cursor active, press once to pin and again to open the map. Otherwise, open the map. |
 | Back | Exit the app (the pinned stop is kept) | Put the cursor away, or return to the stop list |
 | **Up + Back together** | Exit the app, **keeping** the pinned stop | Exit the app, **keeping** the pinned stop |
 
 **Transit maps:** hold Select over an agency in the Agencies screen to open
-its pixel network map. Tap Select on an arrivals screen to open the highlighted
-route and direction (or the first visible departure if there is no route
-cursor). Up/Down scroll the route diagram. For Muni, SamTrans, AC Transit, Golden Gate Transit, HCC and FCC,
+its pixel network map. Tap Select on an arrivals screen to open the pinned route or the first visible departure. If you are choosing a route, the first press pins it. Up/Down scroll the route diagram. For Muni, SamTrans, AC Transit, Golden Gate Transit, HCC and FCC,
 press Select to see only that line and direction. The blue arrow marks the
 stop named below and follows the street in the direction of travel, including
 on loops. Select again zooms near your stop. Up/Down move one stop at a time through
@@ -273,13 +271,29 @@ tap Select to open its route, then hold Select to track it. The next stop and
 progress update every 30 seconds using phone GPS, live predictions and the
 published timetable. Underground, BART tracking uses available live predictions
 and falls back to the timetable. Hold Select
-again to stop tracking, or Back to leave the map. Tap Select to switch
-between geographic and vertical tracking. Hold Down to choose a destination,
-Up/Down to browse and Select to confirm. The watch shows the estimated arrival
+again to stop tracking. Tap Select to switch
+between geographic and vertical tracking. A pink crosshair means tracking
+is enabled, even while waiting for GPS. The green arrow leaves the route
+visible through its center. On an untracked linear map, hold Down to choose a destination before GPS starts; Select confirms it and starts tracking. To start without choosing first, hold Select; tracking starts and opens Destination at the next stop. Use Up/Down to move the blue highlight, Select to confirm, or Back to cancel.
+The filled dot stays on your tracked stop. Your destination is bold and
+the stop just before it is bold in a slightly darker gray until it becomes current. Hold Down
+later to reopen the picker.
+Back cancels a change or returns from the geographic view to the tracking
+list. Back from that list stops tracking and shows “Tracking off” on the
+route diagram. Another Back leaves the diagram. The watch shows the estimated arrival
 and vibrates when GPS confirms the approach and arrival.
 
-On shared Hillsdale, choose the actual shuttle departure. The 251 bus has a
-route map only. Shuttle tracking follows the selected AM or PM run, including
+**Bus and Muni Metro tracking:** On a route diagram with “Hold Sel: track trip”,
+hold Select to follow your phone’s GPS along the displayed route. This works
+on bundled Muni, SamTrans, AC Transit and Golden Gate routes, including
+Muni 8, 29 and T and SamTrans 251. Check the direction and terminus before
+starting. Select switches views, and holding Down opens the destination
+picker. Bus progress uses GPS only. Once the phone observes enough
+movement, “Est” shows approximate minutes to the destination based on
+recent travel speed. Otherwise the footer shows stops remaining or GPS status.
+
+At shared Hillsdale, choose 251 for SamTrans or the actual shuttle departure
+for HCC or FCC. Shuttle tracking follows the selected AM or PM run, including
 short FCC trips. The geographic view keeps the published route visible and
 places you at your phone location during traffic detours. “Off route” means
 the shuttle may be taking another street. With no usable GPS the marker
@@ -311,7 +325,7 @@ it, so the pin never ran.
 
 On an arrivals screen, **hold Down** to bring up the route cursor: one route
 stays in full color and the rest fade back. Up and Down move between routes.
-Then **hold Select** to pin the one you want.
+Press **Select** to pin the selected route. Press it again to open its map.
 
 Pinning remembers the stop on the watch itself, so opening the app takes you
 straight back to it, counting down. That works with the phone off, out of

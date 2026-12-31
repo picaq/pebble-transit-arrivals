@@ -418,6 +418,26 @@ function journeyFrameKey(req) {
   return JSON.stringify(values);
 }
 
+function styleJourneyRows(map, req) {
+  var current = req.pick ? map.current : map.selected;
+  var destination = req.pick ? map.selected : map.destination === undefined ? req.d : map.destination;
+  var previous = map.previous === undefined ? destination - 1 : map.previous;
+  var bold = 0, dim = 0, previousMask = 0;
+  for (var i = 0; i < map.rows.length; i++) {
+    var stop = map.start + i;
+    if (stop === current || stop === destination || stop === previous ||
+        (req.pick && stop === (map.origin || 0))) bold |= 1 << i;
+    if (stop === previous && stop !== current) previousMask |= 1 << i;
+    if (stop < current || (stop === previous && stop !== current)) dim |= 1 << i;
+  }
+  map.bold = bold;
+  map.dim = dim;
+  map.previousMask = previousMask || undefined;
+  delete map.origin;
+  delete map.destination;
+  delete map.previous;
+}
+
 function journeyFramePackets(req, fix) {
   var key = journeyFrameKey(req);
   var base = {};
@@ -427,13 +447,21 @@ function journeyFramePackets(req, fix) {
   var packets = [];
   var layer = 0;
   var shuttle = base.a === "HCC" || base.a === "FCC";
-  var frame = shuttle && require("./shuttleJourney").frame(base, fix, journeyFrameTime);
+  var frame = shuttle ? require("./shuttleJourney").frame(base, fix, journeyFrameTime) :
+    base.a !== "BA" && base.a !== "CT" ? require("./busJourney").frame(base, fix, journeyFrameTime) : null;
+  if (!frame && base.a !== "BA" && base.a !== "CT") throw new Error("Tracking unavailable");
   for (;;) {
     if (layer) base.layer = layer;
     else delete base.layer;
     var journeys = require("./transitJourney");
     var map = frame ? frame(layer) : base.a === "BA" ? journeys.getBartJourney(base, fix, journeyFrameTime) :
       journeys.getJourney(base, fix, journeyFrameTime);
+    if (req.pick) {
+      map.title = "Destination";
+      map.footer = req.pick === -1 ? "Select: set · Back: skip" : "Select: set · Back: cancel";
+
+    }
+    if (map.rows) styleJourneyRows(map, req);
     packets.push(map);
     if (!map.tile || !map.next) break;
     layer = map.next;
@@ -443,7 +471,7 @@ function journeyFramePackets(req, fix) {
 }
 
 function locateJourney(req, cb) {
-  if (req.o !== undefined) return cb(journeyFix);
+  if (req.o !== undefined || req.pick > 0) return cb(journeyFix);
   navigator.geolocation.getCurrentPosition(function (pos) {
     journeyFix = {
       lat: pos.coords.latitude, lon: pos.coords.longitude,
@@ -488,7 +516,7 @@ function respondJourney(req, settings, fix) {
   delete map.nextCode;
   delete map.nextWhen;
   respond(req.id, map);
-  if (!nextCode || map.done || nextWhen > Date.now() + 30 * 60000 || !settings.apiKey || journeyLivePending ||
+  if (!req.track || !nextCode || map.done || nextWhen > Date.now() + 30 * 60000 || !settings.apiKey || journeyLivePending ||
       Date.now() - journeyLiveAt < 120000) return;
   journeyLivePending = true;
   journeyLiveAt = Date.now();
@@ -1284,14 +1312,21 @@ function handleRequest(req) {
   var settings = loadSettings();
   if (!req.layer) holidays.refresh(Date.now(), clearRowsCache);
   if (req.cmd === "map") {
-    if (req.track && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l) ||
+    if ((req.track || req.pick) && req.l === "251" && (req.a === "HCC" || req.a === "FCC" || req.a === "GCC")) {
+      req.a = "SM";
+      req.c = "341949";
+    }
+    if ((req.track || req.pick) && req.c && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l) ||
+        (req.pattern >= 0 && /^(SF|SM|AC|GG)$/.test(req.a)) ||
         ((req.a === "HCC" || req.a === "FCC") && req.l && req.l !== "251"))) {
       if (req.layer) return respondJourney(req, settings, journeyFix);
+      if (req.pick && !req.track) return respondJourney(req, settings, null);
       return locateJourney(req, function (fix) { respondJourney(req, settings, fix); });
     }
     function mapReply() {
       var maps = require("./transitMap");
       maps.getMap(req, settings.apiKey, function (err, map) {
+        if (!err && req.c && !map.tile && ((req.a === "CT" && req.t) || (req.a === "BA" && req.l) || map.pattern >= 0)) map.trackable = 1;
         respond(req.id, err ? { type: "error", message: err.message } : map);
         if (!err) maps.preload(req, map);
       });

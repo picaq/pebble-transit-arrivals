@@ -1,0 +1,146 @@
+var data = require("./transitMapData");
+var tiles = require("./mapTile");
+var shortName = require("./transitMap").shortName;
+var current;
+
+function distance(a, b) {
+  var dx = a[0] - b[0], dy = a[1] - b[1];
+  return Math.sqrt(dx * dx + dy * dy) * 1.11;
+}
+
+function project(route, point, i) {
+  var a = route.shape[i], b = route.shape[i + 1];
+  var dx = b[0] - a[0], dy = b[1] - a[1];
+  var t = ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / (dx * dx + dy * dy || 1);
+  t = Math.max(0, Math.min(1, t));
+  var pathPoint = [a[0] + t * dx, a[1] + t * dy];
+  return { along: route.meters[i] + t * (route.meters[i + 1] - route.meters[i]),
+    off: distance(point, pathPoint), pathPoint: pathPoint, heading: [dx, dy] };
+}
+
+function start(req, key, now) {
+  var set = data[req.a], pattern = set && set.patterns[req.pattern];
+  if (!pattern || String(pattern[0]).replace(/[^a-z0-9]/gi, "").toLowerCase() !== String(req.l).replace(/[^a-z0-9]/gi, "").toLowerCase()) {
+    throw new Error("Unknown route");
+  }
+  var codes = pattern[4].split(","), origin = codes.indexOf(String(req.c));
+  var shape = tiles.unpack(pattern[5]), stops = tiles.unpack(pattern[6]);
+  var segments = [];
+  tiles.orderedDirections(shape, stops, segments);
+  if (origin < 0 || segments.length !== codes.length) throw new Error("Unknown boarding stop");
+  var route = { key: key, started: now, pattern: pattern.slice(), shape: shape, stops: stops, names: set.names,
+    origin: origin, selected: origin, codes: codes, meters: [0] };
+  route.pattern[5] = shape;
+  route.pattern[6] = stops;
+  for (var i = 1; i < shape.length; i++) {
+    route.meters.push(route.meters[i - 1] + distance(shape[i - 1], shape[i]));
+  }
+  route.calls = stops.map(function (stop, index) { return project(route, stop, segments[index]).along; });
+  if (req.lastGps >= origin && req.lastGps < codes.length) route.selected = req.lastGps;
+  route.along = route.calls[Math.max(origin, route.selected - 1)];
+  return route;
+}
+
+function locate(route, fix, now) {
+  if (!fix || fix.accuracy == null || !(fix.accuracy >= 0 && fix.accuracy <= 80) ||
+      !(now - fix.ts >= -30000 && now - fix.ts <= 60000) ||
+      !isFinite(fix.lat) || !isFinite(fix.lon) || fix.ts < route.ts) return null;
+  var point = [fix.lon * 79000, -fix.lat * 100000];
+  var best, score = Infinity;
+  var limit = route.ts === undefined ? 600 + Math.max(0, fix.ts - route.started) * 0.035 : 100 + 0.035 * (fix.ts - route.ts);
+  for (var i = 0; i < route.shape.length - 1; i++) {
+    var hit = project(route, point, i);
+    var delta = hit.along - route.along;
+    if (delta < -100 || delta > limit) continue;
+    var cost = hit.off + Math.abs(delta) * 0.035;
+    if (cost < score) { score = cost; best = hit; }
+  }
+  if (!best || best.off > 1000) return null;
+  best.point = point;
+  best.detour = best.off > Math.max(100, fix.accuracy * 2);
+  if (best.detour) {
+    best.heading = [0, 0];
+    if (fix.speed > 1.5 && fix.heading != null && fix.heading >= 0 && fix.heading < 360) {
+      var angle = fix.heading * Math.PI / 180;
+      best.heading = [Math.sin(angle), -Math.cos(angle)];
+    }
+    return best;
+  }
+  if (!route.samples || fix.ts - route.ts > 90000) route.samples = [];
+  route.ts = fix.ts;
+  route.along = Math.max(route.along, best.along);
+  var samples = route.samples;
+  if (!samples.length || fix.ts > samples[samples.length - 1].ts) {
+    samples.push({ ts: fix.ts, along: route.along });
+    while (samples.length > 12 || fix.ts - samples[0].ts > 240000) samples.shift();
+  }
+  while (route.selected + 1 < route.calls.length &&
+         route.along > route.calls[route.selected] + Math.max(45, fix.accuracy)) route.selected++;
+  return best;
+}
+
+function estimatedMinutes(route, target) {
+  var samples = route.samples;
+  if (!samples || samples.length < 3) return null;
+  var elapsed = route.ts - samples[0].ts;
+  var moved = route.along - samples[0].along;
+  var remaining = route.calls[target] - route.along;
+  if (elapsed < 60000 || moved < 200 || remaining <= 0 ||
+      moved > elapsed * 0.03 || moved < elapsed * 0.001 ||
+      route.along - samples[samples.length - 3].along < 40) return null;
+  return Math.ceil(remaining * elapsed / (moved * 60000));
+}
+
+function frame(req, fix, now) {
+  var key = [req.a, req.pattern, req.l, req.c, req.at].join(":");
+  if (!current || key !== current.key || req.lastGps === undefined) current = start(req, key, now);
+  var route = current, gps = locate(route, fix, now);
+  var last = route.codes.length - 1, selected = route.selected;
+  if (req.pick && !req.track) selected = route.origin;
+  if (req.pick === -1) req.pick = Math.min(last + 1, selected + 2);
+  var pick = req.pick ? Math.min(last, Math.max(0, req.pick - 1)) : selected;
+  var target = req.d >= 0 && req.d <= last ? req.d : selected;
+  function name(i) { return shortName(route.names[route.codes[i]] || route.codes[i]); }
+  var onRoute = gps && !gps.detour;
+  var at = onRoute && Math.abs(gps.along - route.calls[selected]) <= 65 &&
+    distance(gps.point, route.stops[selected]) <= 85;
+  var alert = 0;
+  if (!req.pick && onRoute && req.d === target && target >= selected && target > route.origin) {
+    if (target === selected && at) alert = 2;
+    else if (route.calls[target] - gps.along <= 300 && gps.along < route.calls[target]) alert = 1;
+  }
+  var eta = onRoute && req.d !== undefined && estimatedMinutes(route, target);
+  var remaining = target - selected + (at ? 0 : 1);
+  var footer = req.pick ? "Select: " + name(pick) : target < selected ? "Passed " + name(target) :
+    !gps ? "Waiting for GPS" : gps.detour ? "Off route" :
+    at && target === selected ? "At " + name(target) :
+    eta ? "Est " + eta + "m " + name(target) :
+    req.d === undefined ? "Next " + name(selected) : remaining + (remaining === 1 ? " stop to " : " stops to ") + name(target);
+  var pattern = route.pattern.slice();
+  if (gps) { pattern[7] = gps.detour ? gps.point : gps.pathPoint; pattern[8] = gps.heading; }
+  else pattern[8] = [0, 0];
+  var tileKey = ["bus", key, selected, pattern[7], pattern[8]].join(":");
+  return function (layer) {
+    var response;
+    if (req.geo && !req.pick) {
+      response = tiles.journey({ a: req.a, p: selected + 1, layer: layer }, pattern, route.names, selected, tileKey);
+    } else {
+      var startIndex = req.pick ? Math.max(0, Math.min(route.origin, pick), pick - 5) : req.o === undefined ? Math.max(0, pick - 1) :
+        Math.max(0, Math.min(last, req.o));
+      response = { type: "map", a: req.a, title: (pattern[0] + " · " + pattern[1]).slice(0, 25),
+        start: startIndex, total: last + 1, rows: route.codes.slice(startIndex, startIndex + 10)
+          .map(function (_, i) { return name(startIndex + i); }) };
+    }
+    if (req.pick) response.current = selected;
+    response.origin = route.origin;
+    response.selected = pick;
+    response.footer = footer.slice(0, 25);
+    response.tracking = 1;
+    response.lastGps = selected;
+    if (alert > (req.alert || 0)) response.alert = alert;
+    if (!req.pick && at && selected === last) response.done = 1;
+    return response;
+  };
+}
+
+module.exports = { frame: frame };

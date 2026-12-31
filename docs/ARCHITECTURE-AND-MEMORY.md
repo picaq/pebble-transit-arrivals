@@ -41,8 +41,8 @@ the firmware itself — see the escape hatch below.
 
 ### The escape hatch, no longer dormant on the dev watch
 
-`src/c/mdbl.c` requests bigger heaps (currently 6 KB stack / 38 KB slots / 32 KB
-chunks = 76 KB total, out of emery’s ~122 KB app RAM) via
+`src/c/mdbl.c` requests bigger heaps (currently 5 KiB stack / 38 KiB slots / 30.5 KiB
+chunks = 73.5 KiB total, out of emery’s ~122 KB app RAM) via
 `ModdableCreationRecord`. Two gotchas discovered the hard way:
 
 1. If **any** of stack/slot/chunk is nonzero, **all three** must be —
@@ -61,7 +61,7 @@ instrumentation log (below): “Chunk available” jumps from ~8192 to 32768.
 instruments confirm chunk 32768 / slot 32752 / stack 8192 — the full
 ~72 KB. The 32 KB numbers throughout this doc remain the portable
 baseline (any un-updated watch reverts to them). The current dev device
-uses fixed larger pools. The later 76 KB creation record still has
+uses fixed larger pools. The larger creation record still has
 independent slot and chunk ceilings, and loaded mods, message buffers
 and graphics allocations also consume native app RAM. The playbook §B
 records the post-firmware measurements and which earlier tradeoffs were
@@ -74,7 +74,7 @@ relaxed. Re-measure before adjusting any remaining memory bound.
 2. **The phone sends display-ready data.** The `nearby` response is a
    single pre-merged rows list — favorites (sorted nearest-first, with dim
    flags) then nearby stops, subtitles already formatted (“SF · 320 m ·
-   no arrivals”). The watch never merges, sorts, or formats.
+   no arrivals”). The watch never merges, sorts, or formats. It retains the compact row objects received from the phone directly, fitting only visible text. Copying the list into a second display object tree wastes slots during startup and refresh.
 3. **Budget the final serialized rows response.** Current limits are 1600 B
    for page 0 and 1000 B for append pages (see design §9 for the firmware
    constraints). The phone sheds farthest nonfavorites first and, if

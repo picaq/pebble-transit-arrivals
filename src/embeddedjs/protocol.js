@@ -87,9 +87,9 @@ import Timer from "timer";
 
 let nextId = 1;
 let writable = false;
-let inFlight = false;        // a request has been written and awaits its response
-const pending = new Map();   // id -> { resolve, reject, timer, sent }
-const queue = [];            // {id, payload} awaiting the channel AND their turn
+let activeId = 0;             // the one request currently on the wire, or zero
+const pending = new Map();   // id -> { resolve, reject, timer }
+const queue = [];            // [id, payload] awaiting the channel AND their turn
 
 const REQUEST_TIMEOUT_MS = 15000;
 
@@ -151,7 +151,7 @@ function handleResponse(raw) {
   }
   pending.delete(data.id);
   if (entry.timer) Timer.clear(entry.timer);
-  if (entry.sent) inFlight = false; // this cycle is done — the wire is free
+  if (data.id === activeId) activeId = 0;
   if (data.type === "error") {
     entry.reject(new Error(data.message || "unknown error"));
   } else {
@@ -169,14 +169,12 @@ function handleResponse(raw) {
 // hundred ms of queueing latency. Do not "optimize" this back to concurrent
 // writes.
 function flushQueue() {
-  while (writable && !inFlight && queue.length) {
+  while (writable && !activeId && queue.length) {
     const next = queue.shift();
-    const entry = pending.get(next.id);
-    if (!entry) continue; // timed out while queued — don't waste the wire
+    if (!pending.has(next[0])) continue; // timed out while queued
     try {
-      message.write(new Map([["Request", next.payload]]));
-      entry.sent = true;
-      inFlight = true;
+      message.write(new Map([["Request", next[1]]]));
+      activeId = next[0];
     } catch (e) {
       // Channel got busy again; put it back and wait for next onWritable.
       queue.unshift(next);
@@ -200,13 +198,13 @@ function request(body) {
       // If it was on the wire, the wire is free again (a late response is
       // ignored by handleResponse); if it was still queued, flushQueue
       // drops it when its turn comes.
-      if (entry && entry.sent) inFlight = false;
+      if (entry && id === activeId) activeId = 0;
       reject(new Error("timed out"));
       flushQueue();
     }, REQUEST_TIMEOUT_MS);
 
-    pending.set(id, { resolve, reject, timer, sent: false });
-    queue.push({ id: id, payload: payload });
+    pending.set(id, { resolve, reject, timer });
+    queue.push([id, payload]);
     flushQueue();
   });
 }

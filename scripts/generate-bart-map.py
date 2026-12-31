@@ -171,7 +171,7 @@ def place_bart_labels(image, route_pixels, labels, font, leaders=False):
             offsets.sort(key=lambda offset: abs(offset[1]))
             for dx, dy in offsets:
                 cx, cy = preferred_x + dx, preferred_y + dy
-                if cx < 0 or cy < 0 or cx + width > WIDTH or cy + height > HEIGHT:
+                if cx < 4 or cy < 4 or cx + width > WIDTH - 4 or cy + height > HEIGHT - 4:
                     continue
                 if any(blocked_pixels[cx + x, cy + y] for x, y in ink):
                     continue
@@ -298,7 +298,7 @@ def focused_label_plane(label, rect, side, image, font, max_shift=48):
         offsets.extend(ring)
     for dx, dy in offsets:
         left, candidate_top = base_left + dx, base_top + dy
-        if left < 1 or candidate_top < 1 or left + bold.width >= WIDTH - 1 or candidate_top + bold.height >= HEIGHT - 1:
+        if left < 4 or candidate_top < 4 or left + bold.width > WIDTH - 4 or candidate_top + bold.height > HEIGHT - 4:
             continue
         collision = False
         for y in range(bold.height):
