@@ -118,11 +118,18 @@ function locate(route, fix, now) {
     while (samples.length > 12 || fix.ts - samples[0].ts > 240000) samples.shift();
   }
   while (route.selected + 1 < route.calls.length) {
-    var nextStop = route.selected + 1;
-    var nextAt = Math.abs(best.along - route.calls[nextStop]) <= 65 &&
-      distance(best.point, route.stops[nextStop]) <= 85;
+    var currentStop = route.selected, nextStop = currentStop + 1;
+    var currentAlong = Math.abs(best.along - route.calls[currentStop]);
+    var currentDistance = distance(best.point, route.stops[currentStop]);
+    var nextAlong = Math.abs(best.along - route.calls[nextStop]);
+    var nextDistance = distance(best.point, route.stops[nextStop]);
+    var currentAt = currentAlong <= 65 && currentDistance <= 85;
+    var nextAt = nextAlong <= 65 && nextDistance <= 85;
+    var currentScore = currentAlong + currentDistance;
+    var nextScore = nextAlong + nextDistance;
     var passed = route.along > route.calls[route.selected] + Math.max(45, fix.accuracy) &&
-      distance(best.point, route.stops[route.selected]) > 85;
+      currentDistance > 85;
+    if (currentAt && (!nextAt || currentScore <= nextScore)) break;
     if (nextAt) route.selected = nextStop;
     else if (passed) route.selected = nextStop;
     else break;
@@ -142,18 +149,35 @@ function estimatedMinutes(route, target) {
   return Math.ceil(remaining * elapsed / (moved * 60000));
 }
 
+function destinationMinimum(route, gps, selected) {
+  var minimum = selected, last = route.calls.length - 1;
+  if (gps && !gps.detour) {
+    while (minimum < last && gps.along > route.calls[minimum] + 65) minimum++;
+  }
+  return Math.min(last, Math.max(route.origin, minimum));
+}
+
+function defaultDestination(route, gps, selected) {
+  var last = route.calls.length - 1;
+  var minimum = destinationMinimum(route, gps, selected);
+  var first = Math.min(last, Math.max(route.origin + 1, minimum));
+  if (!gps || gps.detour) return first;
+  for (var i = first; i <= last; i++) {
+    var ahead = route.calls[i] - gps.along;
+    if (ahead >= 0 || (ahead >= -65 && distance(gps.point, route.stops[i]) <= 85)) return i;
+  }
+  return last;
+}
+
 function frame(req, fix, now) {
   var key = [req.a, req.pattern, req.l, req.c, req.at].join(":");
   if (!current || key !== current.key || req.lastGps === undefined) current = start(req, key, now);
   var route = current, gps = locate(route, fix, now);
   var last = route.codes.length - 1, selected = route.selected;
   if (req.pick && !req.track) selected = route.origin;
-  if (req.pick === -1) {
-    var atSelected = gps && !gps.detour && Math.abs(gps.along - route.calls[selected]) <= 65 &&
-      distance(gps.point, route.stops[selected]) <= 85;
-    req.pick = Math.min(last + 1, selected + (atSelected || !gps || gps.detour ? 2 : 1));
-  }
-  var pick = req.pick ? Math.min(last, Math.max(selected, req.pick - 1)) : selected;
+  if (req.pick === -1) req.pick = defaultDestination(route, gps, selected) + 1;
+  var pickMinimum = req.pick && !req.track ? route.origin : destinationMinimum(route, gps, selected);
+  var pick = req.pick ? Math.min(last, Math.max(pickMinimum, req.pick - 1)) : selected;
   var target = req.d >= route.origin && req.d <= last ? req.d : selected;
   function name(i) { return shortName(route.names[route.codes[i]] || route.codes[i]); }
   var onRoute = gps && !gps.detour;
