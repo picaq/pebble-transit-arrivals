@@ -241,21 +241,9 @@ const LIST_TEXT_W = render.width - 12;
 const ARRIVAL_MIN_EDGE = 6 + Math.max(render.getTextWidth("88", fontBig),
                                       render.getTextWidth("888", fontNarrow) - 1);
 const ARRIVAL_TEXT_X = ARRIVAL_MIN_EDGE + 9;
-// "Now" is one fixed string, so its draw x's are module constants (all
-// hardware-measured and user-tuned, 2026-07-12; keeps per-row math out of
-// the draw loop — bytecode is arena, playbook §B):
-//   NOW_X       right edge of the column minus "Now"'s width, +2 px (the
-//               fontNarrow +1 ink offset plus one more the user asked for)
-//   NOW_NO_X    "No" kerned +1 px toward the "w" to tighten the o–w gap
-//   NOW_W_X     the "w" kept at its one-string pen position
-//   NOW_SLIVER_X  a 1 px sliver completing Leco-20's lowercase-w final
-//               stroke (the bitmap is one column short: 2 px wide where
-//               every other stroke is 3; the intact uppercase "W" has
-//               angled strokes the user rejected)
+// The "Now" glyph positions and sliver are documented in design.md.
 const NOW_X = ARRIVAL_MIN_EDGE - render.getTextWidth("Now", fontNarrow) + 2;
-const NOW_NO_X = NOW_X + 1;
-const NOW_W_X = NOW_X + render.getTextWidth("No", fontNarrow);
-const NOW_SLIVER_X = NOW_X + 41;
+const NOW_W_OFFSET = render.getTextWidth("No", fontNarrow);
 // fontNarrow (Leco-Bold 20) sits shorter than fontBig/fontLine (26/24) when
 // drawn from the same y — its glyphs need to drop 3 px to line up with the
 // route number/code baseline (user-tuned, 2026-07-12). Applies to "Now" and
@@ -645,9 +633,9 @@ function drawHeaderBusy(title) {
 }
 
 function drawNow(color, x, y) {
-  render.drawText("No", fontNarrow, color, x + NOW_NO_X - NOW_X, y);
-  render.drawText("w", fontNarrow, color, x + NOW_W_X - NOW_X, y);
-  render.fillRectangle(color, x + NOW_SLIVER_X - NOW_X, y + 3, 1, 14);
+  render.drawText("No", fontNarrow, color, x + 1, y);
+  render.drawText("w", fontNarrow, color, x + NOW_W_OFFSET, y);
+  render.fillRectangle(color, x + 41, y + 3, 1, 14);
 }
 
 function draw(fullMap) {
@@ -802,9 +790,9 @@ function draw(fullMap) {
           drawNow(minFg, NOW_X, y + NARROW_Y_SHIFT);
         } else {
           const narrow = a.s || a.min > 99;
-          const font = narrow ? fontNarrow : fontBig;
+          const font = a.min >= 130 ? fontRow : narrow ? fontNarrow : fontBig;
           const x = ARRIVAL_MIN_EDGE - render.getTextWidth(a.minStr, font) +
-            (narrow ? 1 : 0) + (a.min % 10 === 1 ? 2 : 0);
+            (narrow ? 1 : 0) + (a.min < 130 && a.min % 10 === 1 ? 2 : 0);
           render.drawText(a.minStr, font, minFg, x, narrow ? y + NARROW_Y_SHIFT : y);
         }
         if (a.t) {
@@ -825,7 +813,7 @@ function draw(fullMap) {
           if (a.scheduleMinStr === "Now") {
             drawNow(scheduleFg, a.scheduleMinX, y + NARROW_Y_SHIFT);
           } else {
-            render.drawText(a.scheduleMinStr, fontNarrow, scheduleFg,
+            render.drawText(a.scheduleMinStr, a.scheduleMinStr.length > 3 ? fontRow : fontNarrow, scheduleFg,
                             a.scheduleMinX, y + NARROW_Y_SHIFT);
           }
         }
@@ -914,11 +902,7 @@ function updateClock() {
   const minStamp = (ms / 60000) | 0;
   if (minStamp === state.minStamp) return;
   state.minStamp = minStamp;
-  const now = new Date(ms); // allocate a Date only on the real minute boundary
-  const min = now.getMinutes();
-  let h = now.getHours() % 12;
-  if (h === 0) h = 12;
-  state.timeStr = h + ":" + (min < 10 ? "0" + min : min);
+  state.timeStr = clockText(ms);
   state.timeDirty = true;
   // Same minute boundary drives the arrivals countdown: tick the displayed
   // minutes down against their absolute due times (offline, in flight, or
@@ -935,17 +919,31 @@ function updateClock() {
 // (see tickArrivals). state.arrivalsAt must be stamped BEFORE this runs — the
 // phone's `min` is relative to when it served, i.e. ~now, so whenMs reconstructs
 // the same absolute instant the phone computed it from (serveArrivals, phone).
+function clockText(ms) {
+  const date = new Date(ms);
+  const min = date.getMinutes();
+  return (date.getHours() % 12 || 12) + ":" + (min < 10 ? "0" + min : min);
+}
+
+function minuteText(min, when) {
+  return min <= 0 ? "Now" : min >= 130 ? clockText(when) : String(min);
+}
+
+function scheduleText(when, now) {
+  return minuteText(Math.round((when - now) / 60000), when);
+}
+
 function prepareArrivals(list) {
+  const now = Date.now();
   for (const a of list) {
     // The pinned record (pinned.js) already carries absolute times — it stored
     // whenMs rather than a minute count precisely so it could be reopened at
     // any age. Deriving one here would overwrite it with the fetch stamp and
     // collapse every arrival onto the same instant.
     if (a.whenMs === undefined) a.whenMs = state.arrivalsAt + a.min * 60000;
-    a.minStr = a.min <= 0 ? "Now" : String(a.min);
+    a.minStr = minuteText(a.min, a.whenMs);
     if (a.q != null) {
-      const scheduleMin = Math.max(0, Math.round((a.q - Date.now()) / 60000));
-      a.scheduleMinStr = scheduleMin <= 0 ? "Now" : String(scheduleMin);
+      a.scheduleMinStr = scheduleText(a.q, now);
     }
     if (a.t) a.trainText = String(a.t);
     if (a.h) a.h = a.h.replace(/[ap]$/, "");
@@ -972,12 +970,11 @@ function tickArrivals() {
     }
     const m = Math.max(0, Math.round(ms / 60000));
     if (m !== a.min) {
+      if (m < 130 || a.min < 130) a.minStr = minuteText(m, a.whenMs);
       a.min = m;
-      a.minStr = m <= 0 ? "Now" : String(m);
     }
     if (a.q != null) {
-      const scheduleMin = Math.max(0, Math.round((a.q - now) / 60000));
-      a.scheduleMinStr = scheduleMin <= 0 ? "Now" : String(scheduleMin);
+      a.scheduleMinStr = scheduleText(a.q, now);
     }
   }
   // A refresh that reordered by min happens on the phone; a pure tick-down keeps
@@ -1263,7 +1260,7 @@ function fetchArrivals() {
       // A stale-but-successful response needs its footer built here: the
       // offline text is normally produced by tickArrivals, which will not run
       // until the next minute boundary.
-      if (state.offline) buildOfflineText(Date.now());
+      if (state.offline) tickArrivals();
       draw();
     })
     .catch(err => {

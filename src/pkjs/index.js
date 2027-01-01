@@ -794,6 +794,7 @@ function formatDistM(m) {
 // backstop, set far above any real stop (measured worst case in the Bay Area
 // is ~30 chars, at Market & 5th) rather than as a display cap.
 var LINES_CHAR_BUDGET = 60;
+var LIVE_ROW_HORIZON_MS = 70 * 60000;
 function dirLinesSuffix(info) {
   if (!info) return "";
   var s = "";
@@ -808,6 +809,57 @@ function dirLinesSuffix(info) {
     s += " · " + lines;
   }
   return s;
+}
+
+function linesSuffix(info) {
+  if (!info || !info.lines.length) return "";
+  var lines = "";
+  for (var i = 0; i < info.lines.length; i++) {
+    var next = lines ? lines + "," + info.lines[i] : info.lines[i];
+    if (next.length > LINES_CHAR_BUDGET) break;
+    lines = next;
+  }
+  return lines ? " · " + lines : "";
+}
+
+function noArrivalSubtitle(agency, dist, info) {
+  // Put route identities directly after the status so a fitted watch subtitle
+  // reaches them before optional distance text.
+  return agency + " · no arrivals" + linesSuffix(info) +
+    (dist !== undefined ? " · " + formatDistM(dist) : "");
+}
+
+function hasLiveWithin(info, now) {
+  if (!info || !info.liveTimes) return false;
+  for (var i = 0; i < info.liveTimes.length; i++) {
+    if (info.liveTimes[i] >= now - 60000 &&
+        info.liveTimes[i] <= now + LIVE_ROW_HORIZON_MS) return true;
+  }
+  return false;
+}
+
+function noLiveKnown(agency, code, info, map) {
+  if (!transit.stopInfoKnown(agency, code, map)) return false;
+  // Persisted pre-liveTimes maps cannot say whether an observed vehicle is
+  // still inside the window. Keep them visually unknown until refreshed.
+  if (info && !Array.isArray(info.liveTimes)) return false;
+  return !hasLiveWithin(info, Date.now());
+}
+
+function combineInfo(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  var out = { dirs: [], lines: [], liveTimes: [] };
+  [a, b].forEach(function (source) {
+    (source.dirs || []).forEach(function (v) {
+      if (out.dirs.indexOf(v) < 0) out.dirs.push(v);
+    });
+    (source.lines || []).forEach(function (v) {
+      if (out.lines.indexOf(v) < 0) out.lines.push(v);
+    });
+    (source.liveTimes || []).forEach(function (v) { out.liveTimes.push(v); });
+  });
+  return out;
 }
 
 /* ------------------------------------------------------ direction tokens */
@@ -1071,14 +1123,12 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         // arriving; undefined = not checked, e.g. beyond the hide line — leave
         // those undimmed). It used to be 0/1, hence the earlier `=== 0`.
         var info = infoFor(rowAgency, f.code);
-        var noArr = !!st && st.hasArr === false;
-        if (hillsdale && infoByAgency[rowAgency]) {
-          noArr = !info;
-        }
+        var noArr = noLiveKnown(rowAgency, f.code, info,
+          infoByAgency[rowAgency]);
         if (shared) {
-          info = infoFor("HCC", f.code) || infoFor("FCC", f.code);
-          noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
-            !infoFor("HCC", f.code) && !infoFor("FCC", f.code);
+          info = combineInfo(infoFor("HCC", f.code), infoFor("FCC", f.code));
+          noArr = noLiveKnown("HCC", f.code, infoFor("HCC", f.code), infoByAgency.HCC) &&
+            noLiveKnown("FCC", f.code, infoFor("FCC", f.code), infoByAgency.FCC);
         }
         var label = st && st.name ? stopLabel(st.name, info) : String(f.name);
         if (st && st.name && f.name !== label) {
@@ -1088,9 +1138,10 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         var row = {
           a: rowAgency, c: f.code,
           n: label,
-          s: (shared ? "GCC" : rowAgency) +
-            (dist !== undefined ? " · " + formatDistM(dist) : "") +
-            (noArr ? " · no arrivals" : dirLinesSuffix(info)),
+          s: noArr
+            ? noArrivalSubtitle(shared ? "GCC" : rowAgency, dist, info)
+            : (shared ? "GCC" : rowAgency) +
+              (dist !== undefined ? " · " + formatDistM(dist) : "") + dirLinesSuffix(info),
           f: 1,
           // Rank (not display) distance: getFavoriteStatus divides a rail
           // stop by railRadiusX, so a starred station sorts among the
@@ -1139,18 +1190,20 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         // stop is absent = checked, nothing arriving (map missing entirely =
         // unchecked, leave undimmed).
         var info = infoFor(s.agency, s.code);
-        var noArr = transit.stopInfoKnown(s.agency, s.code, infoByAgency[s.agency]) && !info;
+        var noArr = noLiveKnown(s.agency, s.code, info, infoByAgency[s.agency]);
         if (shared) {
-          info = info || infoFor("FCC", s.code);
-          noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
-            !infoFor("HCC", s.code) && !infoFor("FCC", s.code);
+          info = combineInfo(info, infoFor("FCC", s.code));
+          noArr = noLiveKnown("HCC", s.code, infoFor("HCC", s.code), infoByAgency.HCC) &&
+            noLiveKnown("FCC", s.code, infoFor("FCC", s.code), infoByAgency.FCC);
         }
         var displayAgency = s.displayAgency || s.agency;
         var row = {
           a: s.agency, c: s.code,
           n: stopLabel(s.name, info),
-          s: displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-            (noArr ? " · no arrivals" : dirLinesSuffix(info))
+            s: noArr
+              ? noArrivalSubtitle(displayAgency, s.dist, info)
+              : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
+                dirLinesSuffix(info)
         };
         if (s.displayAgency === "GCC") row.d = displayAgency;
         if (noArr) row.m = 1;
@@ -1289,18 +1342,20 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
         stops.forEach(function (s) {
           // Same serviceless dimming as buildRows: in-map = something coming.
           var info = infoFor(s.agency, s.code);
-          var noArr = transit.stopInfoKnown(s.agency, s.code, infoByAgency[s.agency]) && !info;
+          var noArr = noLiveKnown(s.agency, s.code, info, infoByAgency[s.agency]);
           if (s.displayAgency === "GCC") {
-            info = info || infoFor("FCC", s.code);
-            noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
-              !infoFor("HCC", s.code) && !infoFor("FCC", s.code);
+            info = combineInfo(info, infoFor("FCC", s.code));
+            noArr = noLiveKnown("HCC", s.code, infoFor("HCC", s.code), infoByAgency.HCC) &&
+              noLiveKnown("FCC", s.code, infoFor("FCC", s.code), infoByAgency.FCC);
           }
           var displayAgency = s.displayAgency || s.agency;
           var row = {
             a: s.agency, c: s.code,
             n: stopLabel(s.name, info),
-            s: displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-              (noArr ? " · no arrivals" : dirLinesSuffix(info))
+            s: noArr
+              ? noArrivalSubtitle(displayAgency, s.dist, info)
+              : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
+                dirLinesSuffix(info)
           };
           if (s.displayAgency === "GCC") row.d = displayAgency;
           if (noArr) row.m = 1;

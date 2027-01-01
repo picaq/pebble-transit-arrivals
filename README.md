@@ -266,6 +266,8 @@ for artwork attribution and regeneration. Caltrain uses an original map
 based on its official GTFS geometry, station zones and transfer information,
 with seven regional views and the same controls.
 
+When a stop has no live arrival due within 70 minutes, it stays dimmed in the stop list. Known line codes follow “no arrivals.” On the arrivals page, available timetables provide scheduled departures in gray, including later service dates. Waits of 130 minutes or more show the local arrival clock time.
+
 **Journey tracking:** choose a Caltrain or BART train or an HCC or FCC shuttle,
 tap Select to open its route, then hold Select to track it. The next stop and
 progress update every 30 seconds using phone GPS, live predictions and the

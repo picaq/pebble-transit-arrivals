@@ -1,4 +1,5 @@
 var schedules = require("./transitSchedule");
+var liveSeen = {};
 var stopScale = require("./transit511").stopScale;
 
 var RTPI_ORIGIN = "https://peninsulashuttles.com";
@@ -276,6 +277,12 @@ function getAgencyArrivals(agency, stopCode, limit, now, cb, predictionsOnly) {
       if (err) return done(err, []);
       var rows = parseRTPIArrivals(agency, code, Date.now(), body);
       var live = rows.filter(function (row) { return !row.s; }).length;
+      if (live) {
+        liveSeen[agency + ":" + code] = {
+          ts: Date.now(), times: rows.filter(function (row) { return !row.s; })
+            .map(function (row) { return row.when; })
+        };
+      }
       console.log(agency + " RTPI: " + live + " live, " + (rows.length - live) + " scheduled");
       done(null, rows);
     });
@@ -291,7 +298,7 @@ function getAgencyArrivals(agency, stopCode, limit, now, cb, predictionsOnly) {
         if (err) console.log(agency + " RTPI arrivals " + code + ": " + err.message);
         if (predictionsOnly) return cb(err, list || []);
         arrivals = arrivals.concat(schedules.supplementArrivals(list || [],
-          schedules.getStopArrivals(agency, code, now, 10), limit));
+          schedules.getNextScheduledArrivals(agency, code, now, 10, true), limit));
         if (--remaining) return;
         addScheduleComparisons(agency, stopCode, arrivals, now);
         cb(null, arrivals, now);
@@ -314,13 +321,18 @@ function serveArrivals(arrivals, now, limit) {
     return a.line < b.line ? -1 : (a.line > b.line ? 1 : 0);
   });
   var out = [];
+  var seen = {};
   for (var i = 0; i < arrivals.length && out.length < limit; i++) {
     var item = arrivals[i];
+    var key = item.line + "|" + item.dest + "|" + item.when;
+    if (seen[key]) continue;
+    seen[key] = 1;
     var arrival = {
       line: item.line,
       dest: item.dest,
       min: Math.max(0, Math.round((item.when - now) / 60000))
     };
+    if (arrival.min >= 130) arrival.whenMs = item.when;
     if (item.s) arrival.s = 1;
     if (item.q) arrival.q = item.q;
     out.push(arrival);
@@ -391,7 +403,11 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
 }
 
 function getStopInfo(agency, apiKey, cb) {
-  schedules.commuteStopInfo(agency, cb);
+  schedules.commuteStopInfo(agency, cb, function (code) {
+    var observed = liveSeen[agency + ":" + code];
+    return observed && Date.now() - observed.ts < 2 * 60000
+      ? observed.times.slice() : [];
+  });
 }
 
 module.exports = {

@@ -92,14 +92,20 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, agencies) {
     var now = Date.now();
     var remaining = 2;
     var combined = [];
+    var combinedSeen = {};
     var finish = function (list, asof) {
       (list || []).forEach(function (arrival) {
-        var due = asof + arrival.min * 60000;
+        var due = arrival.whenMs !== undefined
+          ? arrival.whenMs : asof + arrival.min * 60000;
+        var key = arrival.line + "|" + arrival.dest + "|" + due;
+        if (combinedSeen[key]) return;
+        combinedSeen[key] = 1;
         var row = {
           line: arrival.line,
           dest: arrival.dest,
           min: Math.max(0, Math.round((due - now) / 60000))
         };
+        if (arrival.whenMs !== undefined) row.whenMs = due;
         if (arrival.s) row.s = 1;
         if (arrival.k) row.k = arrival.k;
         if (arrival.t) row.t = arrival.t;
@@ -167,22 +173,33 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
 }
 
 function stopInfoKnown(agency, code, map) {
-  return !!map && (!map.scheduleOnly || !!map[code] ||
-    (schedules.hasScheduleFallback(agency, code) && schedules.hasScheduleCoverage(agency, Date.now())));
+  // A map produced only from schedules after a failed API request is useful
+  // for the arrivals screen. Its scheduled entries establish a quiet stop;
+  // absent entries remain unknown because the live lookup failed.
+  if (!map) return false;
+  return !map.scheduleOnly ||
+    (!!map[code] && schedules.hasScheduleFallback(agency, code));
 }
 
 function getStopInfo(agency, apiKey, cb) {
   if (COMMUTE_AGENCIES[agency]) {
     return transitCommute.getStopInfo(agency, apiKey, function (err, map) {
       if (err) return cb(err);
-      if (schedules.hasArrivalsWithin("SM", "341949", Date.now())) {
-        map[HILLSDALE_CODE] = map[HILLSDALE_CODE] || { dirs: [], lines: [] };
-        return cb(null, map);
+      map[HILLSDALE_CODE] = map[HILLSDALE_CODE] || {
+        dirs: [], lines: schedules.getKnownLines(agency, HILLSDALE_CODE), liveTimes: []
+      };
+      if (map[HILLSDALE_CODE].lines.indexOf("251") < 0) {
+        map[HILLSDALE_CODE].lines.push("251");
       }
-      if (map[HILLSDALE_CODE] || !apiKey) return cb(null, map);
+      if (!apiKey) return cb(null, map);
       transit511.getStopInfo("SM", apiKey, function (busErr, busMap) {
-        if (!busErr && busMap && busMap["341949"]) {
-          map[HILLSDALE_CODE] = { dirs: [], lines: [] };
+        var bus = !busErr && busMap && busMap["341949"];
+        if (bus) {
+          var entry = map[HILLSDALE_CODE];
+          (bus.lines || []).forEach(function (line) {
+            if (entry.lines.indexOf(line) < 0) entry.lines.push(line);
+          });
+          entry.liveTimes = (entry.liveTimes || []).concat(bus.liveTimes || []);
         }
         cb(null, map);
       });

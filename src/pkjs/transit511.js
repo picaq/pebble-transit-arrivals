@@ -613,9 +613,7 @@ function buildStopInfoMap(agency, data, alias) {
   if (!Array.isArray(visits)) visits = [visits];
   var map = {};
   var newInfo = function (code) {
-    return agency === "CT" || schedule.hasScheduleFallback(agency, code)
-      ? { dirs: [], lines: [], liveTimes: [] }
-      : { dirs: [], lines: [] };
+    return { dirs: [], lines: [], liveTimes: [] };
   };
   for (var i = 0; i < visits.length; i++) {
     var v = visits[i];
@@ -676,6 +674,28 @@ function downloadStopInfo(agency, apiKey, cb) {
       if (err) return done(err);
       var map = buildStopInfoMap(agency, data, alias);
       if (!map) return done(new Error("Unexpected 511 response"));
+      // Keep line identities learned from earlier successful monitoring feeds
+      // even when today's feed has no visit at that platform. Current live
+      // times always come only from this response.
+      var previous = stopInfoCache[agency];
+      var previousMap = previous && previous.map;
+      if (!previousMap) {
+        var disk = loadStopInfoDisk(agency);
+        previousMap = disk && disk.map;
+      }
+      if (previousMap) {
+        for (var code in previousMap) {
+          var old = previousMap[code];
+          if (!old || !old.lines || !old.lines.length) continue;
+          var current = map[code];
+          if (!current) current = map[code] = {
+            dirs: old.dirs ? old.dirs.slice() : [], lines: [], liveTimes: []
+          };
+          for (var li = 0; li < old.lines.length; li++) {
+            if (current.lines.indexOf(old.lines[li]) < 0) current.lines.push(old.lines[li]);
+          }
+        }
+      }
       var entry = { ts: Date.now(), map: map };
       stopInfoCache[agency] = entry;
       saveStopInfoDisk(agency, entry);
@@ -693,30 +713,17 @@ function getStopInfo(agency, apiKey, cb) {
     if (!stopCodes.length) return map;
     var merged = {};
     map = map || {};
-    var now = Date.now();
-    var horizon = schedule.scheduleLookaheadMs;
-    for (var code in map) {
-      var old = map[code] || {};
-      if (!schedule.hasScheduleFallback(agency, code)) {
-        merged[code] = old;
-        continue;
-      }
-      var live = old.liveTimes || [];
-      var hasLive = false;
-      for (var i = 0; i < live.length; i++) {
-        if (live[i] >= now - 60000 && live[i] <= now + horizon) {
-          hasLive = true;
-          break;
-        }
-      }
-      if (hasLive || schedule.hasArrivalsWithin(agency, code, now, horizon)) {
-        merged[code] = old;
-      }
-    }
+    for (var code in map) merged[code] = map[code];
     for (var i = 0; i < stopCodes.length; i++) {
       var stopCode = stopCodes[i];
-      if (!merged[stopCode] && schedule.hasArrivalsWithin(agency, stopCode, now, horizon)) {
-        merged[stopCode] = { dirs: [], lines: [] };
+      var old = merged[stopCode];
+      var entry = merged[stopCode] = old
+        ? { dirs: old.dirs, lines: old.lines.slice(), liveTimes: old.liveTimes }
+        : { dirs: [], lines: [], liveTimes: [] };
+      var knownLines = schedule.getKnownLines(agency, stopCode);
+      for (var j = 0; j < knownLines.length; j++) {
+        var line = lineToken(agency, knownLines[j]);
+        if (line && entry.lines.indexOf(line) < 0) entry.lines.push(line);
       }
     }
     return merged;
@@ -973,6 +980,7 @@ function serveArrivals(list, asof, agency) {
       dest: list[i].dest,
       min: Math.max(0, Math.round((list[i].when - (asof || now)) / 60000))
     };
+    if (a.min >= 130) a.whenMs = list[i].when;
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
     if (list[i].s) a.s = 1;
     if (list[i].t) a.t = list[i].t;
@@ -1035,7 +1043,8 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
     var upcoming = list.filter(function (a) { return a.when >= now - 60000; });
     if (hasSchedule) {
       upcoming = schedule.supplementArrivals(upcoming,
-        schedule.getArrivals(agency, stopCode, now, MAX_ARRIVALS), limit, agency);
+        schedule.getNextScheduledArrivals(agency, stopCode, now, MAX_ARRIVALS),
+        limit, agency);
     }
     return serveArrivals(upcoming, asof, agency).slice(0, limit);
   }
@@ -1047,7 +1056,7 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       return cb(null, cachedServed, cached.ts);
     }
     if (hasSchedule) {
-      var cachedSchedule = schedule.getArrivals(agency, stopCode, Date.now(), limit);
+      var cachedSchedule = schedule.getNextScheduledArrivals(agency, stopCode, Date.now(), limit);
       if (cachedSchedule.length) {
         return cb(null, serveArrivals(cachedSchedule), Date.now());
       }
@@ -1068,7 +1077,7 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       }
     }
     var scheduled = hasSchedule
-      ? schedule.getArrivals(agency, stopCode, Date.now(), limit) : [];
+      ? schedule.getNextScheduledArrivals(agency, stopCode, Date.now(), limit) : [];
     if (scheduled.length) return cb(null, serveArrivals(scheduled), Date.now());
     if (cachedServed.length) return cb(null, cachedServed, cached.ts);
     cb(err);

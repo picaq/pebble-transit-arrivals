@@ -46,13 +46,9 @@ export function savePin(stop, arrivals, arrivalsAt, line) {
   const a = [];
   for (let i = 0; i < arrivals.length && a.length < MAX_ARRIVALS; i++) {
     const x = arrivals[i];
-    if (x.k || x.t || x.q !== undefined || x.s || x.h || x.u) {
-      const row = [x.line, x.dest, x.whenMs, x.k || 0, x.t || 0, x.q || 0, x.s ? 1 : 0, x.h || 0];
-      if (x.u) row.push(x.u);
-      a.push(row);
-    } else {
-      a.push([x.line, x.dest, x.whenMs]);
-    }
+    const row = [x.line, x.dest, x.whenMs, x.k || 0, x.t || 0, x.q || 0, x.s ? 1 : 0, x.h || 0, x.u || 0];
+    while (row.length > 3 && !row[row.length - 1]) row.pop();
+    a.push(row);
   }
   return writeRecord(KEY, { s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
     t: arrivalsAt, l: line || 0, a: a });
