@@ -346,21 +346,36 @@ without bundled geometry do not offer tracking. At shared Hillsdale, 251
 uses SamTrans stop 341949 even if the SamTrans agency toggle is off.
 
 The phone matches stops to shape segments in travel order, then measures
-distance along the shape. This distinguishes the outbound and return legs
-of 251. Fixes must be at most 60 seconds old and accurate to 80 m. The
-first fix can advance up to 600 m plus travel since starting. Subsequent
-fixes allow 100 m plus 35 m/s since the last accepted fix. A fix more than
-100 m or twice its uncertainty from the route, whichever is larger, holds
-progress. Detours within 1 km can show the phone position. With no usable
+distance along the shape. If ordered calls project backward on one segment,
+the phone rebuilds the matched shape with stop points in call order. If one
+of those stops is over 200 m from its matched segment, the stop sequence
+becomes the fallback geometry. This preserves arrival order for patterns
+such as Muni 28R outbound pattern 103 and distinguishes the outbound and
+return legs of 251. Fixes must be at most 60 seconds old and accurate to
+80 m. The first fix can advance up to 600 m plus travel since starting.
+Subsequent fixes allow 100 m plus 35 m/s since the last accepted fix. A fix
+more than 100 m or twice its uncertainty from the route, whichever is larger,
+holds progress. Detours within 1 km can show the phone position. With no usable
 fix the last selection stays in place and the footer says “Waiting for GPS”.
 
 On the untracked route diagram, hold Down to choose a destination before
-GPS starts. Press Select to confirm and begin tracking. During tracking, hold
-Down to change the destination. Select switches views. The footer counts remaining stops. The approach pulse needs
+GPS starts. Earlier calls remain visible as context, but the phone accepts
+destinations only at or after current route progress. With usable GPS, the
+picker starts at the first call ahead of the signed route position. Without
+GPS, it starts after the last confirmed call, capped at the terminus. Press
+Select to confirm and begin tracking. During tracking, hold Down to change
+the destination. Select switches views. The footer counts remaining stops.
+The approach pulse needs
 at most 300 m remaining along the route. Arrival needs the correct stop
 in sequence, a fix within 85 m, and at most 65 m along the route from the
-stop. A missing GPS fix never triggers an alert. The bundled patterns do
-not include trip times, and the 251 timetable covers only two stops.
+stop. When consecutive stops both match a fix, the tracker compares their
+combined along-route and physical distances so one fix cannot skip a nearby
+destination. A missing GPS fix never triggers an alert. Run
+`node scripts/test-bus-journey-regressions.js` to check the 28R stop order,
+the nearby Muni 19 stops and resumed picker, and 251 picker defaults and
+bounds. The bundled
+patterns do not include trip times, and the 251 timetable covers only two
+stops.
 Bus tracking makes no additional 511 requests. For a chosen destination,
 “Est” extrapolates remaining route distance using up to four minutes of
 observed progress, including time spent waiting. Require three fixes,
