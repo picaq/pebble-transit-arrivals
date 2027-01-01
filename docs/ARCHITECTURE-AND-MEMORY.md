@@ -150,6 +150,17 @@ The meta-lesson: at near-zero headroom the crash site moves with every
 rebuild, so plausible fixes keep “working” briefly. Measure headroom
 before trusting any diagnosis (playbook §B/§F).
 
+Separate report (2027-01-01): after Up+Back on a pinned, tracked BART Blue
+Line linear map, the watch showed `JavaScript stack overflow`, then failed
+to reopen. Luna reviewed the available captures; they contain no watch
+traceback or overflow marker, so the call site is still unconfirmed. The
+candidate defers trip restore and moves checkpoint writes out of the button
+callback. A 40,174 B install reopened a saved BART Green N journey, not the
+reported Blue Line; its 58-sample logs show no failure marker (stack peaked
+at 3,968/5,120 B). Startup passed, but the exact route and chord remain
+unverified. The current source archive is 40,200 B after the 25 B watch-side stop-list refresh; the ETA formatter runs on the phone and adds no watch bytecode. Its hardware sample had 640 B minimum slot headroom and 1,412 B chunk headroom, not allocation high-water values. See the
+[playbook entry](WATCH-DEBUGGING-PLAYBOOK.md#journey-exit-javascript-stack-overflow-2027-01-01).
+
 For a reusable symptom-to-fix reference, including later crash cases and
 functional bugs, see [Troubleshooting reference](TROUBLESHOOTING.md).
 
