@@ -40,9 +40,9 @@ export function writeRecord(key, value) {
 
 // Short keys and positional arrays rather than named fields, for the same
 // reason the wire format uses them: this string is parsed on a 32 KB arena.
-//   { s: [agency, code, name, fav], t: fetchedAtMs, l: pinnedLine|0,
+//   { s: [agency, code, name, fav], t: fetchedAtMs, l: pinnedLine|0, d?: destination,
 //     a: [[line, dest, whenMs, colorCode, trainNumber, scheduledWhenMs, scheduleOnly, scheduledClock], …] }
-export function savePin(stop, arrivals, arrivalsAt, line) {
+export function savePin(stop, arrivals, arrivalsAt, line, dest) {
   const a = [];
   for (let i = 0; i < arrivals.length && a.length < MAX_ARRIVALS; i++) {
     const x = arrivals[i];
@@ -51,10 +51,10 @@ export function savePin(stop, arrivals, arrivalsAt, line) {
     a.push(row);
   }
   return writeRecord(KEY, { s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
-    t: arrivalsAt, l: line || 0, a: a });
+    t: arrivalsAt, l: line || 0, d: dest || undefined, a: a });
 }
 
-// Returns { stop, arrivals, arrivalsAt, line } shaped exactly as main.js's
+// Returns { stop, arrivals, arrivalsAt, line, dest } shaped exactly as main.js's
 // state expects, or null. Arrivals already past are NOT filtered here —
 // tickArrivals() splices them on the first tick using the same threshold it
 // applies to live data, so there is no second rule to keep in step.
@@ -76,7 +76,8 @@ export function loadPin() {
     stop: { agency: p.s[0], code: p.s[1], name: p.s[2], fav: !!p.s[3] },
     arrivals: arrivals,
     arrivalsAt: p.t || 0,
-    line: p.l || 0
+    line: p.l || 0,
+    dest: p.d
   };
 }
 
