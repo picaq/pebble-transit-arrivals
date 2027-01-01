@@ -67,6 +67,24 @@ and graphics allocations also consume native app RAM. The playbook §B
 records the post-firmware measurements and which earlier tradeoffs were
 relaxed. Re-measure before adjusting any remaining memory bound.
 
+### Host-side archive size report
+
+After `pebble build`, run `npm run archive:report` to record the compiled
+watch `mc.xsa` size, SHA-256, PBW size, and deltas from two reference points:
+39,000 B is an aspirational target; 40,175 B is the archive that booted and
+completed the documented hardware exercise in the playbook. These values
+help catch growth and compare builds, but archive size alone does not predict
+startup success or runtime headroom. The report is advisory and never blocks
+a normal build. `npm run archive:budget` explicitly checks the known-good
+40,175 B reference; `npm run archive:preserve` saves the exact archive,
+available PBW, and JSON report under ignored `.archive-history/`, which
+survives `pebble clean`. The report also reads the XSA section directory and
+prints the `SYMB` and `MAPS` section sizes and encoded symbol count. Use
+preservation when preparing an A/B hardware comparison. The separate
+`npm run build:archive-budget` command snapshots the current build, runs
+`pebble build`, snapshots the candidate, and returns failure if its archive
+exceeds the known-good reference. Plain `pebble build` remains unaffected.
+
 ## The design rules that follow
 
 1. **Watch code stays small.** Bytecode is heap. Prefer adding logic to
@@ -99,6 +117,13 @@ relaxed. Re-measure before adjusting any remaining memory bound.
    (`nearbyPending`, `arrivalsPending`) — mashed buttons must be no-ops,
    because each in-flight request pins live memory until its round trip
    ends. Serialize the transport and rate-limit cached responses.
+   The phone appends the numeric request ID as the final JSON property. The
+   watch checks that suffix against its active request before releasing any
+   retained display data. A queue entry may wait up to 15 seconds; when sent,
+   its timer is restarted for a full 15-second response window. Expired
+   queue heads are discarded even while disconnected.
+   Payload sizing counts UTF-8 bytes and rejects responses above the wire
+   budget before sending them. The existing map layer splitting remains in use.
 8. **Render color layers separately when full raster drawing exhausts slots.**
    The verified BART approach uses one reusable 3840 B mask, one color per
    response, native Base64 decoding outside draw(), one framebuffer update
@@ -156,6 +181,17 @@ on old firmware capacities grow inside the 32 KB arena, so `chunk avail + slot a
 stack avail` approaching 32 K means the arena is saturated. At a crash the
 log also prints the literal `fxAbort memory full:` line — start `pebble
 logs` *before* `pebble install` to catch launch-time events.
+
+To summarize a captured log without manually decoding columns, save the
+`pebble logs --phone <IP>` stream to a text file and run
+`npm run memory:summary -- watch.log` (or pipe it to
+`npm run memory:summary -- -`). The parser reports the sample count, observed
+min/max for native app free bytes and each XS pool’s used/available bytes,
+with input line numbers, plus documented startup/runtime markers such as
+`fxMapArchive failed`, `app_message_open failed`, slot allocation failure,
+`fxAbort memory full`, and `Exception loading main`. It only describes what
+the log captured: once-per-second samples can miss the failing allocation’s
+high-water mark, so the output is not a safety verdict.
 
 Healthy post-response numbers on 32 KB firmware (2026-07-07, thin-client
 app, 9 favorites + nearby stops): chunk ≈ 5.0/5.9 KB, slot ≈ 17.6/19.4 KB,

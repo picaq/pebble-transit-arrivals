@@ -81,8 +81,8 @@ var DEFAULT_SETTINGS = {
 // watch (Select on the arrivals screen → "fav" request) and from the Clay
 // settings page (each favorite gets a remove toggle).
 var FAVS_KEY = "favorites.v1";
-// Storage cap, not a display cap — unfavoriting hides rather than deletes,
-// so hidden records accumulate here until trashed from the settings page.
+// Cap historical hidden records, never active favorites. Unfavoriting hides
+// rather than deletes; preserve names for a bounded set of those records.
 var MAX_FAVORITES = 100;
 
 function loadFavs() {
@@ -94,27 +94,37 @@ function loadFavs() {
   }
 }
 
-// Over the cap, shed HIDDEN records first, oldest (tail) first — they are
-// stops you already unfavorited, kept only so re-starring restores the name,
-// and losing one costs nothing you'd notice. Only if hidden records alone
-// can't get us under the cap does a real favorite fall off the end, which is
-// still silent and still permanent: the list is newest-first, so before this
-// starring a 21st stop quietly DELETED your oldest starred stop, and a few
-// unfavorited-but-remembered records made that arrive sooner than 20 stars.
+// Keep every active favorite. The 100-record budget applies to hidden
+// historical records after reserving space for active records; if active
+// favorites alone exceed 100, retain all of them and no hidden history.
+// Hidden records are newest-first too, so trim the oldest hidden records.
 function saveFavs(list) {
-  var out = list;
-  if (out.length > MAX_FAVORITES) {
-    out = out.slice();
-    for (var i = out.length - 1; i >= 0 && out.length > MAX_FAVORITES; i--) {
-      if (out[i].hide) out.splice(i, 1);
-    }
-    if (out.length > MAX_FAVORITES) {
-      console.log("favorites: cap " + MAX_FAVORITES + " reached, dropping " +
-        (out.length - MAX_FAVORITES) + " oldest");
-      out.length = MAX_FAVORITES;
+  var out = list.slice();
+  var active = 0;
+  for (var i = 0; i < out.length; i++) if (!out[i].hide) active++;
+  var hiddenLimit = Math.max(0, MAX_FAVORITES - active);
+  var hidden = 0;
+  for (var j = 0; j < out.length; j++) if (out[j].hide) hidden++;
+  for (var k = out.length - 1; k >= 0 && hidden > hiddenLimit; k--) {
+    if (out[k].hide) {
+      out.splice(k, 1);
+      hidden--;
     }
   }
-  localStorage.setItem(FAVS_KEY, JSON.stringify(out));
+  try {
+    localStorage.setItem(FAVS_KEY, JSON.stringify(out));
+    return true;
+  } catch (e) {
+    console.log("favorites: storage write failed: " + (e && e.message ? e.message : e));
+    return false;
+  }
+}
+
+function notifyFavoriteStorageFailure() {
+  if (Pebble.showSimpleNotificationOnPebble) {
+    Pebble.showSimpleNotificationOnPebble(
+      "Favorites not saved", "Phone storage is full. Free space and try again.");
+  }
 }
 
 // Collapse records that now name the same stop. Two of them can only exist
@@ -159,8 +169,8 @@ function importLegacyFavs(raw) {
       favs.push({ agency: String(f.agency), code: String(f.code), name: String(f.name || f.code) });
     }
   });
-  saveFavs(favs);
-  console.log("imported " + legacy.length + " legacy watch favorites");
+  if (saveFavs(favs)) console.log("imported " + legacy.length + " legacy watch favorites");
+  else notifyFavoriteStorageFailure();
 }
 
 function loadSettings() {
@@ -661,12 +671,19 @@ Pebble.addEventListener("webviewclosed", function (e) {
     maxStops: Number(val("MaxStops", 8)) || 8,
     hideFavKm: Number(val("HideFavKm", 19)) || 19
   };
-  saveSettings(settings);
+  try { saveSettings(settings); }
+  catch (e) {
+    if (Pebble.showSimpleNotificationOnPebble) {
+      Pebble.showSimpleNotificationOnPebble("Settings not saved", "Phone storage unavailable. Try again.");
+    }
+    console.log("Settings storage write failed");
+    return;
+  }
   // Agencies, radius and the hide line all shape the rows list, and the
   // favorite show/hide/delete toggles below rewrite its star flags — every
   // cached row is suspect after a save.
   clearRowsCache();
-  console.log("settings saved: " + JSON.stringify(settings));
+  console.log("settings saved; agencies=" + settings.agencies.join(","));
 
   // Deletions first (🗑 toggles, confirmed in the webview), then apply the
   // show/hide toggles to what's left. Hiding keeps the favorite saved.
@@ -684,8 +701,9 @@ Pebble.addEventListener("webviewclosed", function (e) {
     }
   });
   if (changed) {
-    saveFavs(kept);
-    console.log("favorites changed via settings: " + changed);
+    if (saveFavs(kept)) {
+      console.log("favorites changed via settings: " + changed);
+    } else notifyFavoriteStorageFailure();
   }
 
   // Nudge the watch so it can re-run its nearby search.
@@ -694,7 +712,23 @@ Pebble.addEventListener("webviewclosed", function (e) {
 
 /* --------------------------------------------------------- watch requests */
 
+function utf8Size(value) {
+  var size = 0;
+  for (var i = 0; i < value.length; i++) {
+    var code = value.charCodeAt(i);
+    if (code < 0x80) size++;
+    else if (code < 0x800) size += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length &&
+        value.charCodeAt(i + 1) >= 0xdc00 && value.charCodeAt(i + 1) <= 0xdfff) {
+      size += 4;
+      i++;
+    } else size += 3;
+  }
+  return size;
+}
+
 function respond(id, body, budget) {
+  delete body.id;
   body.id = id;
   var payload = JSON.stringify(body);
   // The rows payload budget is enforced HERE, on the final wire payload.
@@ -715,12 +749,17 @@ function respond(id, body, budget) {
   if (body.type === "rows" && body.rows && body.rows.length) {
     var cap = budget || ROWS_BUDGET;
     var rows = body.rows;
-    while (payload.length > cap && rows.length > 1) {
+    while (utf8Size(payload) > cap && rows.length > 1) {
       rows.pop();
       payload = JSON.stringify(body);
     }
   }
-  console.log("resp id=" + id + " type=" + body.type + " " + payload.length + "B");
+  var maxBytes = body.type === "rows" ? (budget || ROWS_BUDGET) : 2600;
+  if (utf8Size(payload) > maxBytes) {
+    body = { type: "error", message: "Response too large", id: id };
+    payload = JSON.stringify(body);
+  }
+  console.log("resp id=" + id + " type=" + body.type + " " + utf8Size(payload) + "B");
   function sent() {
     if (body.type === "rows") recordPageRows(body.rows || [], budget === MORE_BUDGET);
   }
@@ -958,12 +997,17 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
     // actually emit are suppressed from the nearby block, and a hidden one
     // never gets that far) — starring it there unhides it.
     var allFavs = loadFavs(); // the records themselves — see the repair below
+    var originalFavs = JSON.stringify(allFavs);
     var favs = allFavs.filter(function (f) { return !f.hide; });
     var hideM = (Number(settings.hideFavKm) || 19) * 1000;
     var bothShuttles = settings.agencies.indexOf("HCC") >= 0 &&
       settings.agencies.indexOf("FCC") >= 0;
 
     var assemble = function (favStatus, infoByAgency) {
+      if (originalFavs !== JSON.stringify(loadFavs()) ||
+          JSON.stringify(settings) !== JSON.stringify(loadSettings())) {
+        return respond(req.id, { type: "error", message: "Settings changed; refresh stops" });
+      }
       var infoFor = function (agency, code) {
         return infoByAgency[agency] && infoByAgency[agency][code];
       };
@@ -1095,7 +1139,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         // stop is absent = checked, nothing arriving (map missing entirely =
         // unchecked, leave undimmed).
         var info = infoFor(s.agency, s.code);
-        var noArr = !!infoByAgency[s.agency] && !info;
+        var noArr = transit.stopInfoKnown(s.agency, s.code, infoByAgency[s.agency]) && !info;
         if (shared) {
           info = info || infoFor("FCC", s.code);
           noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
@@ -1245,7 +1289,7 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
         stops.forEach(function (s) {
           // Same serviceless dimming as buildRows: in-map = something coming.
           var info = infoFor(s.agency, s.code);
-          var noArr = !!infoByAgency[s.agency] && !info;
+          var noArr = transit.stopInfoKnown(s.agency, s.code, infoByAgency[s.agency]) && !info;
           if (s.displayAgency === "GCC") {
             info = info || infoFor("FCC", s.code);
             noArr = !!infoByAgency.HCC && !!infoByAgency.FCC &&
@@ -1488,7 +1532,12 @@ function handleRequest(req) {
         else f.hide = 1;
       });
     }
-    saveFavs(favs);
+    if (!saveFavs(favs)) {
+      return respond(req.id, {
+        type: "error",
+        message: "Favorites not saved; phone storage is full"
+      });
+    }
     clearRowsCache(); // the cached rows carry the old star flags
     respond(req.id, { type: "fav", fav: nowFav });
   } else {

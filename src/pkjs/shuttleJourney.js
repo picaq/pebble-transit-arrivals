@@ -139,8 +139,10 @@ function frame(req, fix, now) {
   var status = progress(session, trip.index, gps, now);
   var selected = status.selected;
   if (req.pick && !req.track) selected = trip.index;
-  if (req.pick === -1) req.pick = Math.min(last + 1, selected + 2);
-  var pick = req.pick ? Math.min(last, Math.max(0, req.pick - 1)) : selected;
+  var pickMinimum = Math.min(last, Math.max(trip.index + 1,
+    req.track ? selected + (status.at ? 1 : 0) : trip.index + 1));
+  if (req.pick === -1) req.pick = pickMinimum + 1;
+  var pick = req.pick ? Math.min(last, Math.max(pickMinimum, req.pick - 1)) : selected;
   var target = req.d >= 0 && req.d <= last ? req.d : selected;
   var call = calls[target];
   var live = prediction(session, target, now);

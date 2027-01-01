@@ -376,7 +376,7 @@ const state = {
   agencyOkAt: 0,
   agencyStatus: "",
   upTimer: null,
-  status: "Loading…",         // status line when a screen has no rows yet
+  status: "Loading…",
   rows: [],                   // display rows currently shown
   sel: 0,                     // selected row index
   top: 0,                     // first visible row index (scroll window)
@@ -421,10 +421,8 @@ const state = {
                               // others DIM (dimming the rest, rather than
                               // highlighting one, keeps the row you care about
                               // rendered exactly as you were already reading it)
-  listText: "",               // precomputed header for a list restored from
-                              // watch storage ("Saved list · Nm"); "" once a
-                              // live list replaces it. Precomputed because
-                              // draw() allocates nothing
+  listText: "",               // precomputed stale-list header (saved-list age
+                              // or the last refresh error); cleared on success
   fixText: "",                // precomputed "Last known location · Nm" LIST
                               // footer when the phone had no live GPS fix;
                               // "" when the fix was live (off the draw path)
@@ -773,12 +771,9 @@ function draw(fullMap) {
         const a = state.arrivals[i];
         if (a.lineText === undefined) {
           if (a.t) {
-            a.trainX = ARRIVAL_TEXT_X + render.getTextWidth(a.trainText, fontLine) +
-              TRAIN_LABEL_GAP;
-            const hasScheduleDiff = a.q != null;
-            const lineBudget = hasScheduleDiff
-              ? SCHEDULE_LINE_W - render.getTextWidth(a.trainText, fontLine) - TRAIN_LABEL_GAP
-              : ARRIVAL_TEXT_W - render.getTextWidth(a.trainText, fontLine) - TRAIN_LABEL_GAP;
+            const trainWidth = render.getTextWidth(a.trainText, fontLine) + TRAIN_LABEL_GAP;
+            a.trainX = ARRIVAL_TEXT_X + trainWidth;
+            const lineBudget = (a.q != null ? SCHEDULE_LINE_W : ARRIVAL_TEXT_W) - trainWidth;
             a.lineText = ellipsize(a.line, fontAgency, lineBudget);
           } else {
             a.lineText = ellipsize(a.line, fontLine,
@@ -786,12 +781,10 @@ function draw(fullMap) {
           }
           a.destText = ellipsize(a.dest, fontSub, ARRIVAL_TEXT_W);
           if (a.q != null) {
-            a.scheduleMinX = ARRIVAL_TEXT_X +
-              (a.t
-                ? render.getTextWidth(a.trainText, fontLine) + TRAIN_LABEL_GAP +
-                  Math.max(render.getTextWidth(a.lineText, fontAgency),
-                    a.h ? render.getTextWidth(a.h, fontSub) : 0)
-                : render.getTextWidth(a.lineText, fontLine)) + SCHEDULE_GAP;
+            a.scheduleMinX = (a.t
+              ? a.trainX + Math.max(render.getTextWidth(a.lineText, fontAgency),
+                  a.h ? render.getTextWidth(a.h, fontSub) : 0)
+              : ARRIVAL_TEXT_X + render.getTextWidth(a.lineText, fontLine)) + SCHEDULE_GAP;
           }
         }
         // Route cursor: the row under it draws exactly as it always does and
@@ -1042,6 +1035,7 @@ function fetchNearby(fresh) {
     .then(resp => {
       state.nearbyPending = false;
       state.listRefreshing = false;
+      state.listText = "";
       if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
       // resp.fix: the phone could not get a live position and ranked these
       // stops from a remembered one, N minutes old. Say so rather than let a
@@ -1050,7 +1044,6 @@ function fetchNearby(fresh) {
       state.fixText = resp.fix ? FIX_PREFIX + resp.fix + FIX_SUFFIX : "";
       setRowsFromResponse(resp.rows || []);
       state.status = state.rows.length ? "" : "No stops nearby";
-      state.listText = "";          // this list is current, not a saved one
       draw();
       // Persist for a launch with no phone. DEFERRED by a tick rather than
       // written here: this runs immediately after the rows parse, when chunk
@@ -1061,11 +1054,8 @@ function fetchNearby(fresh) {
     .catch(err => {
       state.nearbyPending = false;
       state.listRefreshing = false;
-      if (!state.rows.length) {
-        // Rows are empty (boot, or the phone answered an error AFTER the
-        // pre-parse hook released them) — show the error.
-        state.status = "Error: " + err.message;
-      }
+      state.listText = err.message;
+      state.status = "";
       // A timeout never reached the hook, so the rows are still live —
       // this repaint just clears the header "…".
       draw();
@@ -1091,7 +1081,7 @@ function fetchNearby(fresh) {
 // "Unexpected 511 response", "HTTP nnn") contain that token, and indexOf
 // allocates nothing.
 protocol.onBeforeParse = (raw) => {
-  if (state.listRefreshing) {
+  if (state.listRefreshing && raw.indexOf('"type":"rows"') !== -1) {
     state.rows = [];
     state.sel = 0;
     state.top = 0;
@@ -1103,10 +1093,6 @@ protocol.onBeforeParse = (raw) => {
     state.mapData = null;
   }
 };
-
-function refreshList() {
-  fetchNearby(true);
-}
 
 // "Load more stops": append farther rows while keeping the retained list
 // bounded. Reuses the nearby in-flight guard so it can't stack with refresh.
@@ -1356,7 +1342,11 @@ function toggleFav() {
         draw(); // footer hint updates
       }
     })
-    .catch(() => { state.favPending = false; });
+    .catch(() => {
+      state.favPending = false;
+      state.pinMsg = "Favorite not saved";
+      draw();
+    });
 }
 
 // Pin the route under the cursor. Select does this, and it does NOT leave the
@@ -1367,7 +1357,13 @@ function toggleFav() {
 //   1. pin.v1 on the watch (rememberStop) — the copy that survives a dead
 //      phone, and the thing that reopens this screen on the next launch.
 function pinRoute() {
-  rememberStop();
+  const stop = state.stop;
+  if (!stop) return;
+  if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0)) {
+    state.pinMsg = "Pin unchanged";
+    draw();
+    return;
+  }
   // Commit the choice: the route stays highlighted and the rest stay dimmed,
   // but Up and Down go back to scrolling. Select NEVER exits the app — pinning
   // and leaving are separate acts (Up+Back leaves).
@@ -1375,8 +1371,7 @@ function pinRoute() {
   state.pinMsg = "Pinned";
   // Tell the phone too, so its own record matches; nothing depends on the
   // answer, so do not hold anything open for it.
-  const p = loadPin();
-  if (p) protocol.setPin(p.stop.agency, p.stop.code, p.stop.name, p.line || 0);
+  protocol.setPin(stop.agency, stop.code, stop.name, state.selLine || 0);
   draw();
 }
 
@@ -1427,7 +1422,11 @@ function backTap() {
     // across leaving and reopening the app. This press UNPINS it and nothing
     // else: the screen stays, so undoing a pin never also costs you the stop
     // you are reading. A second Back then returns to the list as usual.
-    clearPin();
+    if (!clearPin()) {
+      state.pinMsg = "Pin unchanged";
+      draw();
+      return;
+    }
     protocol.clearPin();   // fire and forget; the watch's record is the real one
     setArrSel(-1);
     state.pinMsg = "Unpinned";
@@ -1460,11 +1459,6 @@ function moveArrSel(dir) {
 // this IS the most recently looked at stop either way, the write is one small
 // string, and a plain Back off the list clears it again (exitApp), so
 // deliberately quitting still leaves nothing behind.
-function rememberStop() {
-  if (!state.stop) return;
-  savePin(state.stop, state.arrivals, state.arrivalsAt, state.selLine || 0);
-}
-
 function closeArrivals() {
   stopRefreshTimer();
   state.mode = MODE_LIST;
@@ -1617,7 +1611,7 @@ function fetchMap(offset, targetTop) {
   state.mapPending = true;
   state.mapStatus = "";
   try {
-    const saved = key ? JSON.parse(localStorage.getItem(storageKey) || "null") : null;
+    const saved = key && !state.mapData ? JSON.parse(localStorage.getItem(storageKey) || "null") : null;
     if (saved && saved.key === key) {
       state.mapData = saved.data;
       prepareMapLabel(saved.data);
@@ -1920,7 +1914,7 @@ function listUpTap() {
   if (state.sel > 0) { state.sel--; clampScroll(); draw(); }
   else if (Date.now() >= state.refrOkAt) {
     state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
-    if (!state.nearbyPending) refreshList();
+    fetchNearby(true);
   }
 }
 
@@ -2007,14 +2001,21 @@ new Button({
       state.upTimer = null;
     }
     // Any press dismisses the pin confirmation.
-    if (state.pinMsg) state.pinMsg = "";
-    if (state.mode === MODE_LIST) {
-      if (type === "up") {
-        if (!state.upTimer) state.upTimer = Timer.set(() => {
+    state.pinMsg = "";
+    if (type === "up" && (state.mode === MODE_LIST || state.mode === MODE_ARRIVALS)) {
+      if (!state.upTimer) {
+        const mode = state.mode;
+        state.upTimer = Timer.set(() => {
           state.upTimer = null;
-          if (state.mode === MODE_LIST && !state.chordFired) openAgencies();
+          if (state.mode !== mode || state.chordFired) return;
+          if (mode === MODE_LIST) openAgencies();
+          else toggleFav();
         }, LONGPRESS_MS);
-      } else if (type === "down") {
+      }
+      return;
+    }
+    if (state.mode === MODE_LIST) {
+      if (type === "down") {
         if (state.sel < state.rows.length - 1) {
           state.sel++; clampScroll(); draw();
         } else if (state.rows.length || state.status === "No stops nearby") {
@@ -2065,11 +2066,6 @@ new Button({
         // Nothing on press — Back resolves on RELEASE (see the top of
         // this handler), which is what leaves room for Up to join it and
         // form the exit chord.
-      } else if (type === "up") {
-        if (!state.upTimer) state.upTimer = Timer.set(() => {
-          state.upTimer = null;
-          if (state.mode === MODE_ARRIVALS && !state.chordFired) toggleFav();
-        }, LONGPRESS_MS);
       } else if (type === "down") {
         if (state.arrSel >= 0 && !state.selLocked) {
           moveArrSel(1); // next ROUTE, skipping this route's other departures

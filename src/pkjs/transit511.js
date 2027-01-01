@@ -722,7 +722,11 @@ function getStopInfo(agency, apiKey, cb) {
     return merged;
   }
   function done(err, map) {
-    if (hasScheduleFallbacks && err) return cb(null, withScheduleStops({}));
+    if (hasScheduleFallbacks && err) {
+      var partial = withScheduleStops({});
+      partial.scheduleOnly = true;
+      return cb(null, partial);
+    }
     if (err) return cb(err);
     cb(null, withScheduleStops(map));
   }
@@ -873,7 +877,8 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
                   }
                 }
               }
-              entry.hasArr = has;
+              if (has || !map.scheduleOnly || (schedule.hasScheduleFallback(agency, entry.code) &&
+                  schedule.hasScheduleCoverage(agency, Date.now()))) entry.hasArr = has;
             }
           });
         }

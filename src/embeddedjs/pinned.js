@@ -35,7 +35,7 @@ function readRecord(key) {
 }
 
 function writeRecord(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; }
 }
 
 // Short keys and positional arrays rather than named fields, for the same
@@ -54,7 +54,7 @@ export function savePin(stop, arrivals, arrivalsAt, line) {
       a.push([x.line, x.dest, x.whenMs]);
     }
   }
-  writeRecord(KEY, { s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
+  return writeRecord(KEY, { s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
     t: arrivalsAt, l: line || 0, a: a });
 }
 
@@ -87,8 +87,9 @@ export function loadPin() {
 export function clearPin() {
   try {
     localStorage.removeItem(KEY);
+    return true;
   } catch (e) {
-    // A failed removal just means the next boot opens on a stop you left.
+    return false;
   }
 }
 

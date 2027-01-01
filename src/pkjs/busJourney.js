@@ -70,7 +70,7 @@ function start(req, key, now) {
   tiles.orderedDirections(shape, stops, segments);
   if (origin < 0 || segments.length !== codes.length) throw new Error("Unknown boarding stop");
   var route = { key: key, started: now, pattern: pattern.slice(), shape: shape, stops: stops, names: set.names,
-    origin: origin, selected: origin, codes: codes, meters: [0] };
+    origin: origin, selected: origin, confirmed: origin, codes: codes, meters: [0] };
   route.pattern[5] = shape;
   route.pattern[6] = stops;
   for (var i = 1; i < shape.length; i++) {
@@ -79,8 +79,11 @@ function start(req, key, now) {
   route.calls = orderedStopGeometry(route, segments) || stops.map(function (stop, index) {
     return project(route, stop, segments[index]).along;
   });
-  if (req.lastGps >= origin && req.lastGps < codes.length) route.selected = req.lastGps;
-  route.along = route.calls[Math.max(origin, route.selected - 1)];
+  if (req.lastGps >= origin && req.lastGps < codes.length) {
+    route.confirmed = req.lastGps;
+    route.selected = req.lastGps;
+  }
+  route.along = route.calls[route.confirmed];
   return route;
 }
 
@@ -129,10 +132,23 @@ function locate(route, fix, now) {
     var nextScore = nextAlong + nextDistance;
     var passed = route.along > route.calls[route.selected] + Math.max(45, fix.accuracy) &&
       currentDistance > 85;
-    if (currentAt && (!nextAt || currentScore <= nextScore)) break;
-    if (nextAt) route.selected = nextStop;
-    else if (passed) route.selected = nextStop;
+    if (currentAt && (!nextAt || currentScore <= nextScore)) {
+      break;
+    }
+    if (nextAt) {
+      if (best.along >= route.calls[currentStop]) route.confirmed = Math.max(route.confirmed, currentStop);
+      route.selected = nextStop;
+    }
+    else if (passed) {
+      route.confirmed = currentStop;
+      route.selected = nextStop;
+    }
     else break;
+  }
+  if (best.along >= route.calls[route.selected] &&
+      best.along - route.calls[route.selected] <= 65 &&
+      distance(best.point, route.stops[route.selected]) <= 85) {
+    route.confirmed = Math.max(route.confirmed, route.selected);
   }
   return best;
 }
@@ -150,21 +166,12 @@ function estimatedMinutes(route, target) {
 }
 
 function destinationMinimum(route, gps, selected) {
-  var minimum = selected, last = route.calls.length - 1;
+  var last = route.calls.length - 1;
+  var minimum = Math.max(selected, route.confirmed + 1);
   if (gps && !gps.detour) {
-    while (minimum < last && gps.along > route.calls[minimum] + 65) minimum++;
+    while (minimum < last && route.along >= route.calls[minimum]) minimum++;
   }
   return Math.min(last, Math.max(route.origin, minimum));
-}
-
-function defaultDestination(route, gps, selected) {
-  var last = route.calls.length - 1;
-  if (!gps || gps.detour) return Math.min(last, selected + 1);
-  var position = Math.max(route.along, gps.along);
-  for (var i = route.origin + 1; i <= last; i++) {
-    if (route.calls[i] > position) return i;
-  }
-  return last;
 }
 
 function frame(req, fix, now) {
@@ -173,8 +180,8 @@ function frame(req, fix, now) {
   var route = current, gps = locate(route, fix, now);
   var last = route.codes.length - 1, selected = route.selected;
   if (req.pick && !req.track) selected = route.origin;
-  if (req.pick === -1) req.pick = defaultDestination(route, gps, selected) + 1;
-  var pickMinimum = req.pick && !req.track ? route.origin : destinationMinimum(route, gps, selected);
+  var pickMinimum = req.pick && !req.track ? Math.min(last, route.origin + 1) : destinationMinimum(route, gps, selected);
+  if (req.pick === -1) req.pick = pickMinimum + 1;
   var pick = req.pick ? Math.min(last, Math.max(pickMinimum, req.pick - 1)) : selected;
   var target = req.d >= route.origin && req.d <= last ? req.d : selected;
   function name(i) { return shortName(route.names[route.codes[i]] || route.codes[i]); }
@@ -213,7 +220,7 @@ function frame(req, fix, now) {
     response.selected = pick;
     response.footer = footer.slice(0, 25);
     response.tracking = 1;
-    response.lastGps = selected;
+    response.lastGps = route.confirmed;
     if (alert > (req.alert || 0)) response.alert = alert;
     if (!req.pick && at && selected === last) response.done = 1;
     return response;

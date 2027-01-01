@@ -14,21 +14,57 @@ window, the row is dimmed and labeled “no arrivals.” The 135-minute rule
 covers Caltrain, HCC, FCC, and route 251 at two SamTrans stops; BART and Muni
 have no schedule fallback in this app.
 
+If 511's agency-wide status request fails, a schedule-only status map is
+partial. Stops without supported timetable data remain unknown rather than
+being dimmed for lack of live data. The same applies if a dated feed does
+not cover the full 135-minute window. A scheduled arrival that is known
+within the window still makes its stop available.
+
+## Host-side coverage check
+
+Run `python3 scripts/check-schedule-coverage.py` to report the checked-in
+Caltrain, SamTrans 251, and BART journey service-date coverage against the
+host's current date. It warns when a bundle ends within 30 days and exits
+nonzero once a bundle's latest supported date has passed. The weekly
+read-only GitHub Actions workflow also supports `workflow_dispatch`; it only
+checks checked-in metadata. It downloads no feeds and never edits, publishes,
+or extends timetable data. HCC/FCC tables have no explicit finite feed window
+in their bundle, so they are not included in this date-based check.
+
+The reported dates are source metadata, not a claim that every route runs on
+every date in the span. The check fails if today is before a bundle's first
+supported date, after its last date, or inside a BART calendar gap. BART
+prints each continuous supported service interval and honors calendar weekday
+masks and dated add/remove exceptions; an explicit date where all applicable
+services are removed counts as a covered no-service day. Warnings are emitted
+as GitHub Actions annotations. Caltrain's top-level `feedStart` and `feedEnd`
+describe its bundled GTFS snapshot; SamTrans 251 uses its own nested
+`feedStart` and `feedEnd` fields.
+
 ## BART journey tracking
 
 BART journey tracking uses the official static GTFS trip and stop times bundled
 in `src/pkjs/bartJourneyData.js`. The snapshot combines BART's feed through
 January 10, 2027 (`google_transit_20260810-20270108_v06.zip`) and the feed
-effective January 11, 2027 (downloaded from `google_transit.zip`). The service
+effective January 11, 2027 (downloaded as `google_transit.zip`). The service
 calendar and calendar-date exceptions are kept for both feeds, including the
-three active Sunday service IDs on January 10. Refresh this data when the
-effective feed changes; BART's stable ZIP permalink is
+three active Sunday service IDs on January 10. To regenerate that snapshot,
+place those two official GTFS ZIPs in the repository root and run exactly:
+
+```sh
+python3 scripts/generate-bart-journey-data.py \
+  google_transit_20260810-20270108_v06.zip google_transit.zip
+```
+
+Arguments are consumed in chronological order, older feed first. For later
+feed changes, download the new official feed from BART's stable permalink,
+retain every prior feed whose service dates must remain supported, and pass
+all retained ZIPs oldest-to-newest. Route IDs are scoped to their source feed,
+so each feed retains its own route metadata even when IDs repeat across a
+service change. The generator rebuilds the checked-in module; it does not
+download feeds or infer a future end date. BART's stable ZIP permalink is
 [`google_transit.zip`](https://www.bart.gov/dev/schedules/google_transit.zip),
 listed on [BART's GTFS schedules page](https://www.bart.gov/schedules/developers/gtfs).
-Regenerate the compact phone-side module with the feeds in chronological order,
-older first: `python3 scripts/generate-bart-journey-data.py CURRENT.zip NEXT.zip`.
-Route IDs are scoped to their source feed, so each feed retains its own route
-metadata even when IDs repeat across the January 11 service change.
 
 The selected BART prediction's GTFS trip ID is carried as `v`, separate from
 Caltrain's visible train number. If BART omits that ID or it does not match the
@@ -56,7 +92,7 @@ maps each scheduled stop time to its train. The app uses the local
 phone timezone for calendar dates and represents the feed's weekend and
 special-service exceptions separately; special dates are not treated as
 weekends. It considers the prior service date as well so after-midnight trains
-whose GTFS time is greater than 24:00 remain available. The stop-info map
+whose GTFS time is greater than 24:00 remain available. Fallback arrival searches also consider the next service date within the 135-minute lookahead across midnight. SamTrans and the shuttle schedules use the same adjacent-date rule for fallback arrivals. The stop-info map
 includes scheduled trains too, so a stop with a schedule fallback is not
 dimmed or labeled “no arrivals.”
 
@@ -105,8 +141,30 @@ exceptions already stored in the BART journey bundle.
 
 Refresh the Caltrain portion when the feed's `feed_info.txt` end date passes.
 The current download is linked from [Caltrain Developer
-Resources](https://www.caltrain.com/developer-resources). Stop IDs match the
-Caltrain stop codes used by the 511 provider. When 511 has only part of a page, fill remaining places in
+Resources](https://www.caltrain.com/developer-resources). Download the
+official ZIP and generate review fragments with:
+
+```sh
+python3 scripts/generate-caltrain-schedule.py /tmp/caltrain-current.zip
+```
+
+The tool writes `transitScheduleData.ct.review.json` and
+`transitCaltrainTrains.review.js` under `/tmp/caltrain-schedule-review/` by
+default. Pass `--out-dir DIR` to choose another review directory. It never
+edits the checked-in modules: manually merge the reviewed `feedStart`,
+`feedEnd`, and `ct` fields into `transitScheduleData.js`, keep the existing
+service-exception entries (the review fragment retains curated CT corrections
+inside the new feed range and reports old entries outside it), and replace
+`transitCaltrainTrains.js` with the reviewed companion output. The timetable
+fragment also lists every raw `calendar_dates.txt` entry so new feed dates
+cannot disappear silently; review those against Caltrain's dated service
+notices before merging. The tool rejects unknown route labels, service groups,
+missing stop or trip identities, and same-stop same-service minute collisions
+instead of guessing. It validates weekday/weekend masks against `feed_info`
+and expects one dated-special trip group plus the established route labels; a
+changed GTFS shape needs a maintainer review/update of the tool. The source
+ZIP is not vendored. Stop IDs match the Caltrain stop codes used by the 511 provider.
+When 511 has only part of a page, fill remaining places in
 departure order, including intervening Locals even when three Locals already
 have predictions. For reliable live predictions, an aimed time more
 than two minutes away from the expected time is also sent for the gray
@@ -152,6 +210,9 @@ is a real prediction. The separate `routes/{id}/patterns` and
 The schedules in `transitScheduleData.js` were read from the current [HCC
 schedule](https://commute.org/route/hillsdale-caltrain-commuter/) and [FCC
 schedule](https://commute.org/route/foster-city-commuter/) on 2026-12-20.
+These tables are hand-transcribed from the published pages; there is no
+checked-in schedule scraper or generation script. Their bundle also has no
+feed-validity end date, so the coverage workflow cannot assess their freshness.
 Both routes run weekdays only. Both route notices confirm normal service
 on Thursday, December 31, 2026 and closure on Friday, January 1, 2027.
 Closures suppress both timetable and RTPI schedule-only estimates while
@@ -174,12 +235,45 @@ gray minute values distinguish estimates from live predictions.
 
 ## SamTrans 251
 
+Regenerating the 2026-12-16 feed revealed that the 19:43 Hillsdale call
+at stop 341949 is weekday-only. Both weekend patterns end at 18:43.
+The two official weekday service IDs in that archive contain the 19:43:33
+call; neither Saturday nor Sunday service includes it.
+
 Only stop IDs **341955** (Fasion Island Blvd & Bridgepointe Cir) and **341949**
 (28th Ave & Hillsdale Station) use this schedule fallback. The checked-in
 times come from the 511 SamTrans GTFS feed version 2026-12-16, with service
 dates 2026-11-15 through 2027-06-19. Weekday, Saturday, Sunday, and Sunday
 holiday service are kept separately. The source supplies seconds; the app
-stores the published minute at each stop.
+stores the published minute at each stop. There is no checked-in generator for
+this route subset and the source feed is not vendored. A maintainer must
+download the official SamTrans GTFS feed and update the `samtrans251` bundle
+and its dates; the coverage check only reports its declared range.
+
+An offline extractor is available for reviewing an archived 511 GTFS ZIP:
+
+```sh
+python3 scripts/generate-samtrans-251-schedule.py /path/to/samtrans-gtfs.zip
+```
+
+By default it creates `/tmp/samtrans251-schedule.review.json` with exclusive
+create semantics, and refuses to overwrite that or any existing output. Pass
+`--output /new/path.json` to choose another review path. It reads the feed's
+actual `calendar.txt`, `calendar_dates.txt`, and `stop_times.txt`, and emits
+only route 251's 341949/341955 stop records plus the SM date overrides needed
+by the runtime's weekday, Saturday, Sunday, and closed-service model. Merge
+the reviewed `samtrans251` object into `transitScheduleData.js`; for
+`serviceExceptions.SM`, remove existing SM keys only inside the new feed's
+date range, then apply the generated SM overrides. Keep other agencies' keys
+and out-of-range SM dates. Do not replace the whole service-exceptions object.
+
+The extractor fails closed if either supported stop is absent, the feed or
+service calendars are malformed, any route 251 trip does not serve both
+supported stops, equal-frequency base patterns are ambiguous, or a date's
+times cannot be represented as one of the three base patterns or an explicit
+closure. It does not publish data, update the checked-in bundle, or validate
+agency holiday policy beyond the exceptions in the archived GTFS. Review the
+generated dates and source version before merging.
 
 At these two stops, route 251 schedule-only arrivals use the gray left-column
 minute. A reliable live estimate keeps its minute on the left and shows a gray

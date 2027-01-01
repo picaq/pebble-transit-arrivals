@@ -159,15 +159,17 @@ before inventing a size.
 
 ## 7. Persistence
 
-- Watch: `localStorage` exists (strings only) but **this app stores nothing
-  on the watch** — favorites moved to the phone (watch code/storage costs
-  watch heap, playbook §B); the watch-side legacy-favorites migration
-  sender was removed 2026-07-12 after the migration completed on the only
-  device this app runs on (the phone’s `mig` import handler remains).
+- Watch: `localStorage` stores a compact pinned stop and arrivals (`pin.v1`),
+  the last eight nearby rows (`rows.v1`) and one cached linear route page
+  (`routeMap.v5`). Restore rows lazily when launching into a pinned stop.
+  Favorites are phone-owned. The legacy watch migration sender was removed
+  2026-07-12; the phone's `mig` import handler remains.
   Also available: `device.keyValue` and `device.files` for binary/large data.
 - Phone: `localStorage` in pkjs. Used here for settings (`settings.v1`),
   the favorites list (`favorites.v1` — [{agency, code, name, hide?}],
-  storage cap 100; only the 10 nearest appear in the opening favorites block;
+  every active favorite is retained; at most 100 total records are kept by
+  trimming oldest hidden history first (active favorites may exceed 100);
+  only the 10 nearest appear in the opening favorites block;
   edited from the watch’s “fav” request and the Clay page’s show/hide
   toggles), the cached rows list (`rows.v1`), the 7-day stop caches
   (`stops511.v3.<AGENCY>` — v3 since BART stop codes became station-direction;
@@ -303,7 +305,16 @@ Hard rules (evidence and details live in the playbook):
   (which stop, how many refreshes/scrolls) before fixing anything. For
   launch crashes the loop is autonomous: `pebble install` auto-launches,
   then `pebble screenshot` shows crash vs alive (playbook §F).
-- **Signals that lie:** `pebble build`’s RAM report (static, uninformative);
+- **Build-size signals:** `mc.xsa` archive bytes are a useful regression
+  measure, not a runtime safety proof. `python3 scripts/archive-memory-report.py`
+  reports it against the aspirational 39,000 B target and the 40,175 B
+  hardware-tested reference, plus XSA SYMB/MAPS section sizes and symbol
+  count; `--preserve` snapshots the package and archive under `.archive-history/`
+  (outside `build/`, so it survives `pebble clean`). `npm run archive:budget`
+  opts into failing above that reference; `npm run build:archive-budget`
+  preserves before and after a build and applies that limit. Normal builds do
+  not enforce a byte ceiling. The `pebble build` RAM report remains
+  static and uninformative about runtime headroom;
   watch-side `console.log` (never surfaces via `pebble logs` — but XS
   **instrumentation** does: `kModdableCreationFlagLogInstrumentation` in
   mdbl.c + `pebble logs --phone` streams chunk/slot/stack usage and the
@@ -357,9 +368,10 @@ restarting the phone (a human step — ask the user).
     can’t stack concurrent cycles — stacked in-flight requests pin live
     memory and have crashed the watch with “memory full” (playbook §B).
 13. Grew `src/embeddedjs/` meaningfully? Bytecode loads into the same
-    32 KB VM arena as the heap (72 KB with mdbl.c’s creation record on
-    firmware ≥ v4.21.0) — confirm heap headroom on hardware via the
-    instrumentation log line (playbook §F) before declaring done.
+    32 KB VM arena as the heap (about 73.5 KB of requested pools with
+    mdbl.c’s creation record on firmware ≥ v4.21.0; actual capacities are
+    instrumented and firmware-dependent) — confirm heap headroom on hardware
+    via the instrumentation log line (playbook §F) before declaring done.
 
 ## 13. Key documentation URLs (fetch these, don’t guess)
 

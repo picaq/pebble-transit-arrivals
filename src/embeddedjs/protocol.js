@@ -126,6 +126,7 @@ const message = new Message({
 });
 
 function handleResponse(raw) {
+  if (!activeId || !raw.endsWith(',"id":' + activeId + '}')) return;
   // Last-moment release hook: give main.js one synchronous callback BEFORE
   // the parse spike (a rows parse needs >1.6 KB of chunk and must land
   // beside released data — playbook §B, ninth recurrence). Requests are
@@ -143,15 +144,10 @@ function handleResponse(raw) {
   } catch (e) {
     return; // bad JSON from the phone (watch console.log never surfaces anyway)
   }
-  const entry = pending.get(data.id);
-  if (!entry) {
-    // Unsolicited or late response — its timeout already released the
-    // channel (see below); nothing to do.
-    return;
-  }
-  pending.delete(data.id);
-  if (entry.timer) Timer.clear(entry.timer);
-  if (data.id === activeId) activeId = 0;
+  const entry = pending.get(activeId);
+  pending.delete(activeId);
+  Timer.clear(entry.timer);
+  activeId = 0;
   if (data.type === "error") {
     entry.reject(new Error(data.message || "unknown error"));
   } else {
@@ -169,17 +165,20 @@ function handleResponse(raw) {
 // hundred ms of queueing latency. Do not "optimize" this back to concurrent
 // writes.
 function flushQueue() {
-  while (writable && !activeId && queue.length) {
-    const next = queue.shift();
-    if (!pending.has(next[0])) continue; // timed out while queued
+  while (queue.length) {
+    const next = queue[0];
+    const entry = pending.get(next[0]);
+    if (!entry) { queue.shift(); continue; }
+    if (!writable || activeId) return;
     try {
       message.write(new Map([["Request", next[1]]]));
       activeId = next[0];
     } catch (e) {
-      // Channel got busy again; put it back and wait for next onWritable.
-      queue.unshift(next);
-      break;
+      return;
     }
+    queue.shift();
+    Timer.schedule(entry.timer, REQUEST_TIMEOUT_MS);
+    return;
   }
 }
 
@@ -193,12 +192,11 @@ function request(body) {
     const payload = JSON.stringify(body);
 
     const timer = Timer.set(() => {
-      const entry = pending.get(id);
       pending.delete(id);
       // If it was on the wire, the wire is free again (a late response is
       // ignored by handleResponse); if it was still queued, flushQueue
       // drops it when its turn comes.
-      if (entry && id === activeId) activeId = 0;
+      if (id === activeId) activeId = 0;
       reject(new Error("timed out"));
       flushQueue();
     }, REQUEST_TIMEOUT_MS);
