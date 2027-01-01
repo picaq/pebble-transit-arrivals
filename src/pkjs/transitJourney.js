@@ -359,10 +359,10 @@ function getJourney(req, fix, now) {
     // projected position necessarily crosses its center. Start after it.
     pickMinimum = Math.max(pickMinimum, Math.min(stops.length - 1,
       selected + (source === "gps" && state === "at" ? 1 : 0)));
-    var lastGps = Number(req.lastGps);
+    var priorGps = Number(req.lastGps);
     var gpsFloor = source !== "gps" && req.lastGps !== undefined && req.lastGps !== null &&
-      isFinite(lastGps) && lastGps >= 0 &&
-      lastGps < stops.length && Math.floor(lastGps) === lastGps ? lastGps : -1;
+      isFinite(priorGps) && priorGps >= 0 &&
+      priorGps < stops.length && Math.floor(priorGps) === priorGps ? priorGps : -1;
     if (gpsFloor >= 0) pickMinimum = Math.max(pickMinimum, gpsFloor);
     var sign = route.direction === "South" ? 1 : -1;
     while (pickMinimum < stops.length - 1 && (source === "gps"
