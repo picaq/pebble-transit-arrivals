@@ -159,12 +159,10 @@ function destinationMinimum(route, gps, selected) {
 
 function defaultDestination(route, gps, selected) {
   var last = route.calls.length - 1;
-  var minimum = destinationMinimum(route, gps, selected);
-  var first = Math.min(last, Math.max(route.origin + 1, minimum));
-  if (!gps || gps.detour) return first;
-  for (var i = first; i <= last; i++) {
-    var ahead = route.calls[i] - gps.along;
-    if (ahead >= 0 || (ahead >= -65 && distance(gps.point, route.stops[i]) <= 85)) return i;
+  if (!gps || gps.detour) return Math.min(last, selected + 1);
+  var position = Math.max(route.along, gps.along);
+  for (var i = route.origin + 1; i <= last; i++) {
+    if (route.calls[i] > position) return i;
   }
   return last;
 }

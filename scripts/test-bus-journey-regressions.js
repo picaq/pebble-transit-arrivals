@@ -80,7 +80,33 @@ function test251DestinationDefaultsAndBounds() {
   assert.strictEqual(result.selected, destination);
 }
 
+function testReached19StopPickerDefaultsForward() {
+  var pattern = data.SF.patterns[56];
+  var codes = pattern[4].split(",");
+  var stops = unpack(pattern[6]);
+  var origin = codes.indexOf("13452");
+  var reached = codes.indexOf("14356");
+  var upcoming = codes.indexOf("14355");
+  var req = { a: "SF", pattern: 56, l: "19", c: "13452", track: 1 };
+  var now = 4000000;
+  var result = frame(req, fixAt(stops[origin], now), now);
+  req.lastGps = result.lastGps;
+
+  now += 60000;
+  result = frame(req, fixAt(stops[reached], now), now);
+  assert.strictEqual(result.lastGps, reached);
+
+  req = { a: "SF", pattern: 56, l: "19", c: "13452", track: 1, pick: -1, lastGps: result.lastGps };
+  result = frame(req, null, now + 1000);
+  assert.strictEqual(result.selected, upcoming);
+
+  req = { a: "SF", pattern: 56, l: "19", c: "13452", track: 1, pick: -1, lastGps: result.lastGps };
+  result = frame(req, fixAt(pointBetween(stops[reached], stops[upcoming], 50), now + 2000), now + 2000);
+  assert.strictEqual(result.selected, upcoming);
+}
+
 testReversed28RCallsAndLateArrival();
 testNearby19StopsKeepDestinationArrival();
 test251DestinationDefaultsAndBounds();
+testReached19StopPickerDefaultsForward();
 process.stdout.write("Bus journey regressions passed.\n");

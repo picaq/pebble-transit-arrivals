@@ -360,20 +360,20 @@ fix the last selection stays in place and the footer says “Waiting for GPS”.
 
 On the untracked route diagram, hold Down to choose a destination before
 GPS starts. Earlier calls remain visible as context, but the phone accepts
-destinations only at or after current route progress. The picker starts at the
-next stop when GPS is absent or the rider is at the boarding stop; between
-stops, it starts at the upcoming stop. Press Select to confirm and begin
-tracking. During tracking, hold Down to change the destination. Select
-switches views. The footer counts remaining stops. The approach pulse needs
+destinations only at or after current route progress. With usable GPS, the
+picker starts at the first call ahead of the signed route position. Without
+GPS, it starts after the last confirmed call, capped at the terminus. Press
+Select to confirm and begin tracking. During tracking, hold Down to change
+the destination. Select switches views. The footer counts remaining stops.
+The approach pulse needs
 at most 300 m remaining along the route. Arrival needs the correct stop
 in sequence, a fix within 85 m, and at most 65 m along the route from the
 stop. When consecutive stops both match a fix, the tracker compares their
 combined along-route and physical distances so one fix cannot skip a nearby
-destination. Picker defaults and bounds use signed along-route GPS position
-independently of the stop retained for arrival checks. A missing GPS fix
-never triggers an alert. Run
+destination. A missing GPS fix never triggers an alert. Run
 `node scripts/test-bus-journey-regressions.js` to check the 28R stop order,
-the nearby Muni 19 stops, and 251 picker defaults and bounds. The bundled
+the nearby Muni 19 stops and resumed picker, and 251 picker defaults and
+bounds. The bundled
 patterns do not include trip times, and the 251 timetable covers only two
 stops.
 Bus tracking makes no additional 511 requests. For a chosen destination,
