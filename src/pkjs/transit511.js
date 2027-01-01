@@ -1233,6 +1233,20 @@ function cachedArrivals(agency, stopCode) {
   return e ? { ts: e.ts, list: e.list } : null;
 }
 
+function nextCachedLive(agency, stopCode, now, horizon) {
+  var e = anyArrivalsCache(agency + ":" + stopCode);
+  if (!e) return 0;
+  now = now || Date.now();
+  horizon = horizon || 0;
+  var next = 0;
+  for (var i = 0; i < e.list.length; i++) {
+    var a = e.list[i];
+    if (!a.s && a.when >= now - 60000 && a.when <= now + horizon &&
+        (!next || a.when < next)) next = a.when;
+  }
+  return next;
+}
+
 var lastMapPattern = null;
 function fetchMapPatterns(agency, line, apiKey, cb) {
   if (!apiKey) return cb(new Error("No 511 API key"));
@@ -1256,6 +1270,7 @@ module.exports = {
   fetchMapPatterns: fetchMapPatterns,
   getArrivals: getArrivals,
   cachedArrivals: cachedArrivals,
+  nextCachedLive: nextCachedLive,
   getFavoriteStatus: getFavoriteStatus,
   getStopInfo: getStopInfo,
   lineToken: lineToken

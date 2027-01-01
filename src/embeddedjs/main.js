@@ -1460,6 +1460,7 @@ function moveArrSel(dir) {
 // string, and a plain Back off the list clears it again (exitApp), so
 // deliberately quitting still leaves nothing behind.
 function closeArrivals() {
+  const checkRows = state.arrivals.length;
   stopRefreshTimer();
   state.mode = MODE_LIST;
   state.stop = null;
@@ -1486,9 +1487,7 @@ function closeArrivals() {
   // the moment to ask for the current one.
   if (!state.rows.length) restoreSavedRows();
   draw();
-  if ((!state.rows.length || state.listText) && !state.nearbyPending) {
-    fetchNearby(false);
-  }
+  if (checkRows || !state.rows.length || state.listText) fetchNearby(checkRows);
 }
 
 // A pinned-stop boot does not need the cached list until the user leaves the

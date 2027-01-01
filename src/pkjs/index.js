@@ -831,13 +831,17 @@ function noArrivalSubtitle(agency, dist, info) {
     (dist !== undefined ? " · " + formatDistM(dist) : "");
 }
 
-function hasLiveWithin(info, now) {
-  if (!info || !info.liveTimes) return false;
-  for (var i = 0; i < info.liveTimes.length; i++) {
-    if (info.liveTimes[i] >= now - 60000 &&
-        info.liveTimes[i] <= now + LIVE_ROW_HORIZON_MS) return true;
+function nextLiveTime(info, agency, code, now) {
+  var next = 0;
+  if (info && info.liveTimes) {
+    for (var i = 0; i < info.liveTimes.length; i++) {
+      var time = info.liveTimes[i];
+      if (time >= now - 60000 && time <= now + LIVE_ROW_HORIZON_MS &&
+          (!next || time < next)) next = time;
+    }
   }
-  return false;
+  var cached = transit.nextCachedLive(agency, code, now, LIVE_ROW_HORIZON_MS);
+  return cached && (!next || cached < next) ? cached : next;
 }
 
 function noLiveKnown(agency, code, info, map) {
@@ -845,7 +849,14 @@ function noLiveKnown(agency, code, info, map) {
   // Persisted pre-liveTimes maps cannot say whether an observed vehicle is
   // still inside the window. Keep them visually unknown until refreshed.
   if (info && !Array.isArray(info.liveTimes)) return false;
-  return !hasLiveWithin(info, Date.now());
+  return !nextLiveTime(info, agency, code, Date.now());
+}
+
+function liveMinuteSuffix(info, agency, code, now) {
+  var time = nextLiveTime(info, agency, code, now);
+  if (!time) return "";
+  var minutes = Math.max(0, Math.round((time - now) / 60000));
+  return " · " + (minutes ? minutes + " min" : "Now");
 }
 
 function combineInfo(a, b) {
@@ -1068,7 +1079,8 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
           s: noArr
             ? noArrivalSubtitle(shared ? "GCC" : rowAgency, dist, info)
             : (shared ? "GCC" : rowAgency) +
-              (dist !== undefined ? " · " + formatDistM(dist) : "") + dirLinesSuffix(info),
+              (dist !== undefined ? " · " + formatDistM(dist) : "") + dirLinesSuffix(info) +
+              liveMinuteSuffix(info, rowAgency, f.code, Date.now()),
           f: 1,
           // Rank (not display) distance: getFavoriteStatus divides a rail
           // stop by railRadiusX, so a starred station sorts among the
@@ -1130,7 +1142,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
             s: noArr
               ? noArrivalSubtitle(displayAgency, s.dist, info)
               : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-                dirLinesSuffix(info)
+                dirLinesSuffix(info) + liveMinuteSuffix(info, s.agency, s.code, Date.now())
         };
         if (s.displayAgency === "GCC") row.d = displayAgency;
         if (noArr) row.m = 1;
@@ -1282,7 +1294,7 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
             s: noArr
               ? noArrivalSubtitle(displayAgency, s.dist, info)
               : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-                dirLinesSuffix(info)
+                dirLinesSuffix(info) + liveMinuteSuffix(info, s.agency, s.code, Date.now())
           };
           if (s.displayAgency === "GCC") row.d = displayAgency;
           if (noArr) row.m = 1;

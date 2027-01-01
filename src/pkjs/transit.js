@@ -180,6 +180,10 @@ function stopInfoKnown(agency, code, map) {
   return !map.scheduleOnly || schedules.hasScheduleFallback(agency, code);
 }
 
+function nextCachedLive(agency, code, now, horizon) {
+  return transit511.nextCachedLive(agency, code, now, horizon);
+}
+
 function stopInfoFor(agency, code, map) {
   var info = map && map[code];
   if (!schedules.hasBundledSchedule(agency)) return info;
@@ -223,5 +227,6 @@ module.exports = {
   getFavoriteStatus: getFavoriteStatus,
   getStopInfo: getStopInfo,
   stopInfoFor: stopInfoFor,
-  stopInfoKnown: stopInfoKnown
+  stopInfoKnown: stopInfoKnown,
+  nextCachedLive: nextCachedLive
 };
