@@ -376,7 +376,7 @@ const state = {
   agencyOkAt: 0,
   agencyStatus: "",
   upTimer: null,
-  status: "Loading…",         // status line when a screen has no rows yet
+  status: "Loading…",
   rows: [],                   // display rows currently shown
   sel: 0,                     // selected row index
   top: 0,                     // first visible row index (scroll window)
@@ -421,10 +421,8 @@ const state = {
                               // others DIM (dimming the rest, rather than
                               // highlighting one, keeps the row you care about
                               // rendered exactly as you were already reading it)
-  listText: "",               // precomputed header for a list restored from
-                              // watch storage ("Saved list · Nm"); "" once a
-                              // live list replaces it. Precomputed because
-                              // draw() allocates nothing
+  listText: "",               // precomputed stale-list header (saved-list age
+                              // or the last refresh error); cleared on success
   fixText: "",                // precomputed "Last known location · Nm" LIST
                               // footer when the phone had no live GPS fix;
                               // "" when the fix was live (off the draw path)
@@ -1037,6 +1035,7 @@ function fetchNearby(fresh) {
     .then(resp => {
       state.nearbyPending = false;
       state.listRefreshing = false;
+      state.listText = "";
       if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
       // resp.fix: the phone could not get a live position and ranked these
       // stops from a remembered one, N minutes old. Say so rather than let a
@@ -1045,7 +1044,6 @@ function fetchNearby(fresh) {
       state.fixText = resp.fix ? FIX_PREFIX + resp.fix + FIX_SUFFIX : "";
       setRowsFromResponse(resp.rows || []);
       state.status = state.rows.length ? "" : "No stops nearby";
-      state.listText = "";          // this list is current, not a saved one
       draw();
       // Persist for a launch with no phone. DEFERRED by a tick rather than
       // written here: this runs immediately after the rows parse, when chunk
@@ -1056,11 +1054,8 @@ function fetchNearby(fresh) {
     .catch(err => {
       state.nearbyPending = false;
       state.listRefreshing = false;
-      if (!state.rows.length) {
-        // Rows are empty (boot, or the phone answered an error AFTER the
-        // pre-parse hook released them) — show the error.
-        state.status = "Error: " + err.message;
-      }
+      state.listText = err.message;
+      state.status = "";
       // A timeout never reached the hook, so the rows are still live —
       // this repaint just clears the header "…".
       draw();

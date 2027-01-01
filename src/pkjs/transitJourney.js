@@ -355,11 +355,19 @@ function getJourney(req, fix, now) {
   if (req.pick && !req.track) selected = 0;
   var pickMinimum = Math.min(1, stops.length - 1);
   if (req.pick && req.track) {
-    pickMinimum = Math.max(pickMinimum, selected);
+    // GPS marks a station reached inside the arrival radius, before the
+    // projected position necessarily crosses its center. Start after it.
+    pickMinimum = Math.max(pickMinimum, Math.min(stops.length - 1,
+      selected + (source === "gps" && state === "at" ? 1 : 0)));
+    var lastGps = Number(req.lastGps);
+    var gpsFloor = source !== "gps" && req.lastGps !== undefined && req.lastGps !== null &&
+      isFinite(lastGps) && lastGps >= 0 &&
+      lastGps < stops.length && Math.floor(lastGps) === lastGps ? lastGps : -1;
+    if (gpsFloor >= 0) pickMinimum = Math.max(pickMinimum, gpsFloor);
     var sign = route.direction === "South" ? 1 : -1;
     while (pickMinimum < stops.length - 1 && (source === "gps"
       ? (stops[pickMinimum].m - projected.m) * sign <= 0
-      : stops[pickMinimum].when + delay <= now)) pickMinimum++;
+      : (pickMinimum !== gpsFloor && stops[pickMinimum].when + delay <= now))) pickMinimum++;
   }
   if (req.pick === -1) req.pick = pickMinimum + 1;
   var destination = req.pick ? Math.max(pickMinimum, req.pick - 1) : Number(req.d);
@@ -682,7 +690,13 @@ function getBartJourney(req, fix, now) {
         if (previousGps - gpsIndex <= 1) gpsIndex = previousGps;
         else gpsIndex = undefined;
       }
-      if (gpsIndex !== undefined) { selected = gpsIndex; gpsState = "gps"; }
+      if (gpsIndex !== undefined) {
+        selected = gpsIndex;
+        // gpsAt must describe the final index after holding progress against
+        // a one-stop GPS backtrack.
+        gpsAt = Math.abs(lengths[gpsIndex] - along) <= 250;
+        gpsState = "gps";
+      }
       else gpsSegment = -1;
     } else {
       gpsSegment = -1;
@@ -692,10 +706,16 @@ function getBartJourney(req, fix, now) {
   if (req.pick && !req.track) selected = 0;
   var pickMinimum = Math.min(1, stops.length - 1);
   if (req.pick && req.track) {
-    pickMinimum = Math.max(pickMinimum, selected);
+    pickMinimum = Math.max(pickMinimum, Math.min(stops.length - 1,
+      selected + (gpsState === "gps" && gpsAt ? 1 : 0)));
+    var lastGps = Number(req.lastGps);
+    var gpsFloor = gpsState !== "gps" && req.lastGps !== undefined && req.lastGps !== null &&
+      isFinite(lastGps) && lastGps >= 0 &&
+      lastGps < stops.length && Math.floor(lastGps) === lastGps ? lastGps : -1;
+    if (gpsFloor >= 0) pickMinimum = Math.max(pickMinimum, gpsFloor);
     while (pickMinimum < stops.length - 1 && (gpsState === "gps"
       ? lengths[pickMinimum] <= along
-      : stops[pickMinimum].when + delay <= now)) pickMinimum++;
+      : (pickMinimum !== gpsFloor && stops[pickMinimum].when + delay <= now))) pickMinimum++;
   }
   if (req.pick === -1) req.pick = pickMinimum + 1;
   var pick = req.pick ? Math.max(pickMinimum, Math.min(stops.length - 1, Number(req.pick) - 1)) : -1;
