@@ -1622,7 +1622,10 @@ function fetchMap(offset, targetTop) {
     if (state.mapReq !== req) return;
     state.mapSaved = false;
     if (req.pick) req.pick = resp.selected + 1;
-    if (!resp.next && resp.tracking && resp.lastGps !== undefined) req.lastGps = resp.lastGps;
+    if (!resp.next && resp.tracking && resp.lastGps !== undefined) {
+      req.lastGps = resp.lastGps;
+      if (resp.lastGpsAt) req.lastGpsAt = resp.lastGpsAt;
+    }
     if (resp.tile) {
       const bytes = Uint8Array.fromBase64(resp.plane);
       resp.plane = null;

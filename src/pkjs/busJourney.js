@@ -84,6 +84,9 @@ function start(req, key, now) {
     route.confirmed = req.lastGps;
     route.selected = req.lastGps;
   }
+  var lastGpsAt = Number(req.lastGpsAt);
+  if (route.confirmed === req.lastGps && isFinite(lastGpsAt) && lastGpsAt > 0 &&
+      lastGpsAt <= now + 30000 && now - lastGpsAt <= 6 * 60 * 60000) route.ts = lastGpsAt;
   route.along = route.calls[route.confirmed];
   return route;
 }
@@ -244,6 +247,7 @@ function frame(req, fix, now) {
     response.footer = footer.slice(0, 25);
     response.tracking = 1;
     response.lastGps = route.confirmed;
+    if (route.ts) response.lastGpsAt = route.ts;
     if (alert > (req.alert || 0)) response.alert = alert;
     if (completionState.done) response.done = 1;
     return response;
