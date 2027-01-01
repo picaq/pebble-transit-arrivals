@@ -35,6 +35,7 @@
 
 var BASE = "https://api.511.org/transit";
 var schedule = require("./transitSchedule");
+var displayNames = require("./displayNames");
 // The key is versioned because the SHAPE of a stop code has changed twice:
 // v1 held BART platform ids, v2 briefly held bare station ids, and v3 holds
 // station-direction codes ("901809-N", see SPLIT_BY_DIRECTION). Serving an old
@@ -1021,13 +1022,18 @@ var DEST_BOUND_RE = /\s+(North|South|East|West)bound\b/i;
 var DEST_PAREN_RE = /\s*\([^)]*\)\s*$/;
 var DEST_COMPASS_RE = /\b(North|South|East|West)\s+(?=\S)/g;
 function cleanDest(agency, raw) {
-  var d = String(raw || "");
-  if (agency === "CT") d = d.replace(DEST_BOUND_RE, "").replace(DEST_CALTRAIN_RE, "");
-  d = d.replace(DEST_PAREN_RE, "");
-  if (d.length > DEST_MAX) {
-    d = d.replace(DEST_COMPASS_RE, function (m, dir) { return dir.charAt(0) + " "; });
+  var d = String(raw || "").trim();
+  var opts = { width: 142, bold: false, maxBytes: DEST_MAX };
+  if (displayNames.fitsName(d, opts)) return d;
+  var variants = [];
+  if (agency === "CT") {
+    variants.push(d.replace(DEST_BOUND_RE, ""));
+    variants.push(d.replace(DEST_BOUND_RE, "").replace(DEST_CALTRAIN_RE, ""));
   }
-  return d.slice(0, DEST_MAX);
+  variants.push(d.replace(DEST_PAREN_RE, ""));
+  variants.push(d.replace(DEST_COMPASS_RE, function (m, dir) { return dir.charAt(0) + " "; }));
+  opts.aliases = variants;
+  return displayNames.fitName(d, opts);
 }
 
 // limit: how many arrivals to return (watch "load more" raises it). Bounded

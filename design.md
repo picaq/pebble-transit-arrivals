@@ -25,7 +25,7 @@ AGENTS.md §11–12 and `docs/WATCH-DEBUGGING-PLAYBOOK.md`):
 | Screen | What it shows | Entry / exit |
 |---|---|---|
 | LIST (`MODE_LIST`) | Header “Transit Minute”, then favorites (★, nearest first, hidden entirely beyond the hide-distance setting) followed by nearby stops; any row, including a favorite, is dimmed when no live prediction is due within 70 minutes. If a refresh fails, the header shows the phone's error message (for example, “Set API key in app settings”); old rows stay visible and their favorite stars use the existing red stale-data treatment. A successful refresh clears the error | App start; Back from ARRIVALS |
-| ARRIVALS (`MODE_ARRIVALS`) | Header = truncated stop name, scrollable arrival rows (~4 visible, `VISIBLE_ARRIVALS`), footer favorite hint. Live and schedule-only minutes use the left column; schedule-only values are gray. Waits of 130 minutes or more use the local 12-hour arrival clock time (Gothic-Bold 18, e.g. 6:05); the same rule applies to the right-side schedule comparison. When a live estimate differs from its own schedule by more than 2 minutes, the gray scheduled minute follows the route label. A timetable entry that identifies the same trip is folded into that comparison; only unmatched scheduled vehicles receive a separate gray row. Consistent live and scheduled headsigns use the shorter verified terminal label. Caltrain shows the public train number in Gothic-Bold 24 with its service type in Gothic-Bold 14 beside it and the scheduled stop clock time 11 px below the type in black Gothic-Regular 14 (e.g. 8:23, no AM/PM). A right-side scheduled minute has one line-font em after the full label and uses gray Leco-Bold 20. Holding Down reveals a **route cursor**: every departure of the selected route and destination draws normally and every other row dims to 50% (`dim50()`) | Select on a list row; Back returns; **also the boot screen when a stop is pinned** (§13) |
+| ARRIVALS (`MODE_ARRIVALS`) | Header = truncated stop name, scrollable arrival rows (~4 visible, `VISIBLE_ARRIVALS`), footer favorite hint. Live and schedule-only minutes use the left column; schedule-only values are gray. Waits of 130 minutes or more use the local 12-hour arrival clock time (Gothic-Bold 18, e.g. 6:05); the same rule applies to the right-side schedule comparison. When a live estimate differs from its own schedule by more than 2 minutes, the gray scheduled minute follows the route label. A timetable entry that identifies the same trip is folded into that comparison; only unmatched scheduled vehicles receive a separate gray row. Consistent live and scheduled headsigns use the fullest verified terminal label that fits the destination width and byte budget. Shorter aliases are used only after fitting the richer label fails. Caltrain shows the public train number in Gothic-Bold 24 with its service type in Gothic-Bold 14 beside it and the scheduled stop clock time 11 px below the type in black Gothic-Regular 14 (e.g. 8:23, no AM/PM). A right-side scheduled minute has one line-font em after the full label and uses gray Leco-Bold 20. Holding Down reveals a **route cursor**: every departure of the selected route and destination draws normally and every other row dims to 50% (`dim50()`) | Select on a list row; Back returns; **also the boot screen when a stop is pinned** (§13) |
 | AGENCIES (`MODE_AGENCIES`) | Header “Agencies”, scrollable 26 px rows with 14 px brand-colored filled circles for enabled agencies, outlined circles for disabled agencies, Gothic-Bold 18 labels using the same `AGENCY_COLORS` palette as the stop list, 4 px blue selection stripe on the left, and a Select hint in the footer. | Hold Up for 0.5 s from LIST; Back refreshes LIST |
 | MAP (`MODE_MAP`) | Agency network projected to a 64×64 monochrome pixel grid in the agency color; or an ordered route diagram with 24 px stop rows and circular markers in the selected arrival’s line color. The current stop is filled and starts on the second row when a predecessor exists. Bold origin, destination and penultimate labels use the original selected-stop spacing, with glyph advances tightened by 1 px; the penultimate label is a slightly darker gray (`100,100,100`) than other dimmed stops (`120,120,120`). Route pages contain at most 10 names, with one-stop scroll across page boundaries and a visible-page jump for same-direction taps less than 160 ms apart. The destination picker keeps earlier stops visible as context but only accepts stops at or after current progress. With usable GPS it defaults to the upcoming call at the signed route position, advancing past a station already inside its arrival radius; without a usable fix it uses the upcoming call or the latest confirmed GPS index as a floor, preserving an approaching stop rather than skipping it. Before boarding, the picker starts at the first stop after the boarding stop. | Hold Select in Agencies or hold Up in Arrivals. Back returns to the originating screen. |
 
@@ -265,41 +265,27 @@ toggles, confirmed by a dialog at save time (`clayCustomFn`).
 
 | Text | Cap | Where |
 |---|---|---|
-| Nearby stop name | **raw** at collection (bounded at 64 only to cap memory), then the `stopLabel()` → `compressStopName()` pipeline below to ≤24 (`LIST_NAME_MAX`, raised from 20 on 2026-07-14 — the direction token spends 3 of them, and letters are what make a stop recognizable; the cap approximates what actually FITS the row, because `compressStopName` only drops street types once the name exceeds it). It was cut to 28 chars at collection until 2026-07-14, which **amputated the direction Caltrain spells into its names**: “Bayshore Caltrain Station Northbound” (35 ch) reached the display pipeline as “Bayshore Caltrain Station No” and came out as “Bayshore Caltrain St” — identical to its southbound twin | `findNearbyStops()`, `transit511.js`; `stopLabel()`, `index.js` |
-| Favorite name from cached stop list | same: raw (bounded at 64), then the same `stopLabel()` pipeline; falls back to the saved favorite name on a cache miss. Was 24 chars — same amputation as above | `getFavoriteStatus()`, `transit511.js`; `buildRows()`, `index.js` |
-| Arrivals header (stop name) | none — fitted to pixels (`HEADER_TEXT_W`), not chars. Was an 18-char cap (`shortName()`), which ellipsized names long before they reached the edges of the bar; the phone already caps names at 28/24 chars (rows above), so the header string stays bounded without it | fitted in `draw()`, `main.js` |
+| Nearby stop name | Raw provider name (up to 64 chars at collection), fitted on the phone to the 188 px Gothic-Bold 18 list title lane and 24 UTF-8 bytes including any direction suffix. Retain the complete name whenever both budgets permit. | `stopLabel()`, `displayNames.js`, `index.js` |
+| Favorite name from cached stop list | Same fitting policy; reserve an additional 16 px for the favorite star. Retain the saved name and direction token when raw provider data is unavailable. | `getFavoriteStatus()`, `buildRows()`, `index.js` |
+| Arrivals header (stop name) | Reuse the fitted row name, then fit to the actual `HEADER_TEXT_W` on the watch. | `draw()`, `main.js` |
 | Route/line | 10 chars, tokenized per agency by `lineToken()`: bus route numbers are already short (cut at 4); **BART** takes its colour initial in list subtitles only (see §5) and keeps the full “Yellow-N” on the arrivals screen; **Caltrain** publishes a *service pattern* rather than a route, so it keeps Local / Ltd / Express / Bullet / S County labels instead of the meaningless “Loca” produced by the blanket 4-char cut | `lineToken()`, `transit511.js` |
-| Destination (arrivals screen) | cleaned, then ≤24 chars (`DEST_MAX`) | `cleanDest()`, `transit511.js`. 511 pads destinations with the same noise the stop names carry, and a blunt 24-char slice amputated the distinguishing part — “Berryessa / North San Jose” → “Berryessa / North San Jo”, every Caltrain destination → “… Caltrain Statio”. Now: strip Caltrain’s “Caltrain Station …bound” filler (the screen is already one direction), drop a trailing parenthetical (“Millbrae (Caltrain Transfer Platform)” → “Millbrae”), and only if still over the cap abbreviate a leading compass word so the tail survives (“… North San Jose” → “… N San Jose”). The 24 is a payload bound; the watch fits the result to the row and ellipsizes anything still over |
+| Destination (arrivals screen) | Fit within 142 px of Gothic-Regular 14 and 24 UTF-8 bytes. Preserve the full provider destination if it fits. When two verified headsigns differ, select the most descriptive one that fits after applying minimal street-type abbreviation; use the shorter alias if necessary. | `displayNames.js`, `cleanDest()`, `canonicalDestination()` |
+| Linear map stop name | Fit within 167 px of Gothic-Bold 18 (supports the bold focused/destination label) and 25 UTF-8 bytes. Preserve full stop names and AM/PM designations where they fit. | `displayNames.js`, `transitMap.shortName()`, `transitJourney.js` |
 
-**Stop names are compressed, not cut** (`compressStopName()`, `index.js` —
-applied to every list row in `buildRows`/`buildMoreRows`; the arrivals
-header reuses the row’s name, so it inherits this). The old rule — hard
-16-char cut whenever the list exceeded 8 rows — spent the row’s ~17
-renderable chars on street-type words and killed the distinguishing cross
-street (“Mansell St & San”, user report 2026-07-12). The pipeline, each
-step only if the name still exceeds `LIST_NAME_MAX` = 20: (1) abbreviate
-street-type words everywhere (“Powell Street” → “Powell St”; this step is
-unconditional), (2) drop street types that end an intersection segment
-(“San Bruno Ave & Mansell St” → “San Bruno & Mansell” — a leading
-Saint-style “St” is safe: only a *trailing* type with a space before it is
-dropped; `INTERSECTION_RE` matches both “&” and the spelled-out “and” some
-agencies use instead — County Connection stops read “Danville Blvd and El
-Cerro”, not “&”), (3) if still over budget, a **segment-aware** cut gives
-the cross street first claim (≥60% of what’s left, floor 4 chars) and
-shrinks the near-side street into whatever remains, falling back to a
-plain hard-cut-at-20-trim-dangling-punctuation only when there’s no “&”/“and”
-to split on. Before 2026-08-06 the cut was a single left-to-right slice at
-20 regardless of segments: for a two-segment name where the near-side
-street alone was close to 20 chars, the cut point landed *inside* the
-separator or the first letter of the cross street, and the dangling-stub
-rule then dropped that whole 1–2 char remnant — “Danville Blvd and El
-Cerro” came out as bare “Danville Blvd and”, losing the one thing that
-told six same-street County Connection stops apart (user report
-2026-08-06, screenshot showed identical “Danville Blvd and · N/S” rows).
-Names already ≤20 keep their types, so “4th St & Market St” stays
-unambiguous (SF has both 4th St and 4th Ave); only too-long names trade
-that suffix for the cross street. This must stay phone-side: a watch-side
-expansion dictionary would cost bytecode = heap (playbook §B).
+**Stop and destination labels preserve detail until a constraint is reached.**
+All providers share `displayNames.js` on the phone. It measures basic ASCII
+advances using the [Renaissance metrically compatible Pebble font data](https://github.com/pebble-dev/renaissance), reserves the direction suffix and
+favorite-star width, and counts UTF-8 bytes rather than characters. The actual
+watch font still performs final pixel fitting. Full names such as “Powell
+Street” remain intact if they fit. Over-budget names first abbreviate street
+types or standard terminal qualifiers, then retain both intersection segments
+by dropping redundant suffixes and using `&` where necessary. If that still
+cannot fit, reserve a share of the width and bytes for the cross street before
+shortening either segment. A verified complete shorter alias may replace an
+overlong name, and hard fitting is the last resort. This keeps the original
+watch payload caps while preserving the distinction between streets, stations,
+and destinations. No new watch bytecode or alternate-label strings are sent.
+
 
 On-screen fitting on top of these caps is `ellipsize()` (binary-search,
 called only inside `begin()/end()`, results cached per row **while the row

@@ -5,6 +5,7 @@ var transit511 = require("./transit511");
 var journeyData = require("./caltrainJourneyData");
 var bartData = require("./bartJourneyData");
 var completion = require("./journeyCompletion");
+var displayNames = require("./displayNames");
 
 var MINUTE = 60000;
 var DAY = 24 * 60 * MINUTE;
@@ -27,10 +28,13 @@ function numberTime(value) {
 
 function stationName(code) {
   var raw = String((maps.CT.names || {})[String(code)] || code);
-  raw = raw.replace(/ Caltrain (?:Station )?(?:Northbound|Southbound)$/i, "");
-  raw = raw.replace(/\bStreet\b/gi, "St").replace(/\bAvenue\b/gi, "Ave")
-    .replace(/\bBoulevard\b/gi, "Blvd").replace(/\bStation\b/gi, "Sta");
-  return raw.slice(0, 25);
+  var aliases = [];
+  var caltrain = /^(.*) Caltrain (?:Station )?(Northbound|Southbound)$/i.exec(raw);
+  if (caltrain) {
+    aliases.push(caltrain[1] + " Caltrain " + caltrain[2]);
+    aliases.push(caltrain[1] + " " + caltrain[2]);
+  }
+  return displayNames.fitName(raw, { width: 167, bold: true, maxBytes: 25, aliases: aliases });
 }
 
 function parsePattern(trainNo) {
@@ -735,7 +739,8 @@ function getBartJourney(req, fix, now) {
   if (req.o !== undefined && pick < 0) pageStart = Math.max(0, Math.min(stops.length - 1, Number(req.o) || 0));
   var rows = [];
   for (var rowIndex = pageStart; rowIndex < stops.length && rows.length < PAGE_SIZE; rowIndex++) {
-    rows.push(stops[rowIndex].name.slice(0, 25));
+    rows.push(displayNames.fitName(stops[rowIndex].name,
+      { width: 167, bold: true, maxBytes: 25 }));
   }
   var focus = pick >= 0 ? pick : selected;
   var target = pick >= 0 ? stops[pick] : (req.d !== undefined ? stops[Math.max(0, Math.min(stops.length - 1, Number(req.d)))] : null);

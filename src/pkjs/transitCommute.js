@@ -1,4 +1,5 @@
 var schedules = require("./transitSchedule");
+var displayNames = require("./displayNames");
 var liveSeen = {};
 var stopScale = require("./transit511").stopScale;
 
@@ -231,6 +232,11 @@ function parseRTPIArrivals(agency, stopCode, now, body) {
         destination.stopName || agency;
     }
     if (!destination) destination = agency;
+    destination = String(destination);
+    var destinationOpts = { width: 142, bold: false, maxBytes: 24 };
+    if (!displayNames.fitsName(destination, destinationOpts)) {
+      destination = displayNames.fitName(destination, destinationOpts) || agency;
+    }
     var line = row.runLabel || row.runName || row.tripShortName ||
       row.routeShortName || route.shortName || row.shortName || row.line ||
       row.routeName || agency;
@@ -240,7 +246,7 @@ function parseRTPIArrivals(agency, stopCode, now, body) {
     }
     arrivals.push({
       line: String(line).slice(0, 10),
-      dest: String(destination).slice(0, 24),
+      dest: destination,
       when: when,
       s: scheduled ? 1 : 0
     });

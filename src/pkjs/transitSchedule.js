@@ -2,6 +2,7 @@ var data = require("./transitScheduleData");
 var caltrainTrains = require("./transitCaltrainTrains");
 var holidays = require("./holidayCalendar");
 var bundled = require("./transitBundledSchedule");
+var displayNames = require("./displayNames");
 var bartData;
 var SCHEDULE_LOOKAHEAD_MS = 135 * 60000;
 var bartLinesByStop = {};
@@ -453,7 +454,12 @@ function canonicalDestination(a, b) {
   var left = String(a.dest || "");
   var right = String(b.dest || "");
   if (!left || !right || !sameRoute(a, b)) return "";
-  return left.length <= right.length ? left : right;
+  var fuller = left.length >= right.length ? left : right;
+  var shorter = left.length >= right.length ? right : left;
+  var opts = { width: 142, bold: false, maxBytes: 24, aliases: [shorter] };
+  if (displayNames.fitsName(fuller, opts)) return fuller;
+  var fitted = displayNames.fitName(fuller, opts);
+  return fitted && displayNames.fitsName(fitted, opts) ? fitted : "";
 }
 
 function candidateForLive(arrival, scheduled, matched) {

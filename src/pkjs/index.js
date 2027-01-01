@@ -16,6 +16,7 @@ var clayConfig = require("./config");
 var transit = require("./transit");
 var holidays = require("./holidayCalendar");
 var localSecrets = require("./localSecrets");
+var displayNames = require("./displayNames");
 
 // Runs INSIDE the Clay settings webview (serialized by Clay). Its only job:
 // a confirmation dialog when any 🗑 delete toggle is on at save time.
@@ -223,7 +224,7 @@ function saveSettings(settings) {
 // cached — "load more" pages (buildMoreRows) are not, so a launch never
 // flashes a long list.
 var ROWS_CACHE_KEY = "rows.v2";
-var ROWS_CACHE_VERSION = 6;
+var ROWS_CACHE_VERSION = 7;
 var PAGE_SEEN_KEY = "pageSeen.v1";
 
 function listStopKey(agency, code) {
@@ -904,92 +905,10 @@ function dirToken(info) {
 // on hardware but read heavier than the row wanted.
 var TOKEN_SEP = " · ";
 
-// List-row stop names: the row fits ~17 chars of Gothic-Bold 18 before the
-// watch ellipsizes, and a dumb character cap ("Mansell St & San") spends
-// that width on street-type words instead of the distinguishing cross
-// street. Compress instead of cutting: always shorten street-type words
-// ("Powell Street" → "Powell St"); if the name still exceeds LIST_NAME_MAX,
-// drop the types where they end an intersection segment ("San Bruno Ave &
-// Mansell St" → "San Bruno & Mansell"); only then hard-cut. Phone-side
-// only — the watch renders the string verbatim, and a watch-side expansion
-// dictionary would cost bytecode = heap (playbook §B).
-// Char cap on a row's display name. It approximates what actually FITS the
-// row (~24 chars of Gothic-Bold 18 in 188 px) rather than being an arbitrary
-// bound, and that matters: compressStopName only abbreviates and drops street
-// types once the name EXCEEDS this, so a cap set far above the real width
-// would stop compressing and let the watch ellipsize instead — turning
-// "San Bruno & Wayland" into the strictly worse "San Bruno Ave & Wayl…".
-// Raised 20 -> 24 on 2026-07-14: the direction token spends 3 of these, and
-// letters are what make a stop recognizable.
 var LIST_NAME_MAX = 24;
-var STREET_TYPES = [
-  ["Street", "St"], ["Avenue", "Ave"], ["Boulevard", "Blvd"],
-  ["Road", "Rd"], ["Drive", "Dr"], ["Court", "Ct"], ["Place", "Pl"],
-  ["Terrace", "Ter"], ["Lane", "Ln"], ["Highway", "Hwy"],
-  ["Square", "Sq"], ["Circle", "Cir"], ["Parkway", "Pkwy"],
-  ["Station", "Sta"]
-];
-var ABBREV_RES = STREET_TYPES.map(function (t) {
-  return [new RegExp("\\b" + t[0] + "\\b", "gi"), t[1]];
-});
-// Trailing street type of one intersection segment. The required leading
-// space keeps a Saint-style street name intact ("St Marys Ave" loses only
-// the "Ave"), and anchoring to the segment end keeps interior words
-// ("St Francis Blvd" keeps "St Francis").
-var TYPE_SUFFIX_RE = new RegExp(
-  " (" + STREET_TYPES.map(function (t) { return t[1]; }).join("|") + ")$"
-);
-// Word-boundary hard cut with dangling-stub protection: drop a trailing
-// STUB of a word ("12th St / Oakland Ci" -> "… Oakland"), but never a real
-// fragment. A longer fragment is still doing the work of telling two stops
-// apart: "San Bruno Ave & Wayland St" and "San Bruno Ave & Thornton Ave" cut
-// to "San Bruno & Wayla" and "San Bruno & Thorn", whereas rounding both back
-// to a word boundary collapses them BOTH to "San Bruno" — one useless label
-// on two different stops, 70 m apart.
-function hardCutWords(str, max) {
-  if (str.length <= max) return str;
-  var cut = str.slice(0, Math.max(0, max));
-  var sp = cut.lastIndexOf(" ");
-  if (sp > 0 && cut.length - sp - 1 <= 2) cut = cut.slice(0, sp);
-  return cut.replace(/[ &,/]+$/, "");
-}
 
-// Intersections are joined with "&" by most agencies but some (County
-// Connection observed 2026-08-06) spell it out as "and" instead — recognize
-// both so the segment-aware cut below still applies to those names, instead
-// of falling through to the plain hard cut and needing to touch both sides.
-var INTERSECTION_RE = /\s+(&|and)\s+/i;
-
-function compressStopName(name, max) {
-  max = max || LIST_NAME_MAX;
-  var out = String(name);
-  ABBREV_RES.forEach(function (r) { out = out.replace(r[0], r[1]); });
-  if (out.length <= max) return out;
-
-  var m = INTERSECTION_RE.exec(out);
-  if (m) {
-    var sep = m[0];
-    var first = out.slice(0, m.index).replace(TYPE_SUFFIX_RE, "");
-    var last = out.slice(m.index + sep.length).replace(TYPE_SUFFIX_RE, "");
-    out = first + sep + last;
-    if (out.length > max) {
-      // The cross street is what actually tells two stops on the same main
-      // street apart ("Danville Blvd and El Cerro" vs "Danville Blvd and
-      // Hartz"), so it gets first claim on the budget: shrink the near-side
-      // street to whatever's left instead of char-slicing the whole string
-      // left-to-right, which used to chop the cross street off entirely
-      // (a hard cut at `max` landed inside "and", leaving a 1-char stub that
-      // the dangling-stub rule then dropped along with everything after it).
-      var room = max - sep.length;
-      var lastBudget = Math.min(last.length, Math.max(4, Math.ceil(room * 0.6)));
-      last = hardCutWords(last, lastBudget);
-      first = hardCutWords(first, Math.max(0, room - last.length));
-      out = (first + sep + last).replace(/[ &,/]+$/, "");
-    }
-    return out;
-  }
-
-  return hardCutWords(out, max);
+function compressStopName(name, width, maxBytes, aliases) {
+  return displayNames.fitName(name, { width: width, bold: true, maxBytes: maxBytes, aliases: aliases });
 }
 
 // The display name for a stop: the compressed name, then " — " and the
@@ -1002,20 +921,27 @@ function compressStopName(name, max) {
 // The token gets its own reserved width instead of competing for the name's:
 // it is the difference between two real, distinct places, so it must survive
 // the cut that a long name would otherwise force on it.
-function stopLabel(rawName, info) {
+function stopLabel(rawName, info, favorite) {
   var name = String(rawName);
   var token = "";
+  var storedDirection = / · ([A-Z])$/.exec(name);
+  if (storedDirection) name = name.slice(0, storedDirection.index);
   var m = BOUND_RE.exec(name); // Caltrain says it in the name…
   if (m) {
     token = BOUND_TOKEN[m[1].toUpperCase()];
     name = name.slice(0, m.index) + name.slice(m.index + m[0].length);
   }
-  name = name.replace(AGENCY_FILLER_RE, "");
-  if (!token) token = dirToken(info); // …everyone else, in the live feed
-  var budget = token
-    ? LIST_NAME_MAX - token.length - TOKEN_SEP.length
-    : LIST_NAME_MAX;
-  var out = compressStopName(name, budget);
+  if (!token) token = dirToken(info) || (storedDirection ? storedDirection[1] : "");
+  var width = 188 - (favorite ? 16 : 0);
+  var suffix = token ? TOKEN_SEP + token : "";
+  width -= displayNames.textWidth(suffix, true);
+  var aliases = [];
+  var withoutCaltrainFiller = name.replace(AGENCY_FILLER_RE, "");
+  if (withoutCaltrainFiller !== name) {
+    aliases.push(name.replace(/\s+Station\b/i, ""));
+    aliases.push(withoutCaltrainFiller);
+  }
+  var out = compressStopName(name, width, LIST_NAME_MAX - displayNames.byteLength(suffix), aliases);
   return token ? out + TOKEN_SEP + token : out;
 }
 
@@ -1131,7 +1057,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
           noArr = noLiveKnown("HCC", f.code, infoFor("HCC", f.code), infoByAgency.HCC) &&
             noLiveKnown("FCC", f.code, infoFor("FCC", f.code), infoByAgency.FCC);
         }
-        var label = st && st.name ? stopLabel(st.name, info) : String(f.name);
+        var label = stopLabel(st && st.name ? st.name : f.name, info, true);
         if (st && st.name && f.name !== label) {
           f.name = label;
           favsRepaired = true;
@@ -1200,7 +1126,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         var displayAgency = s.displayAgency || s.agency;
         var row = {
           a: s.agency, c: s.code,
-          n: stopLabel(s.name, info),
+          n: stopLabel(s.name, info, !!favKeys[listStopKey(s.agency, s.code)]),
             s: noArr
               ? noArrivalSubtitle(displayAgency, s.dist, info)
               : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
@@ -1352,7 +1278,7 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
           var displayAgency = s.displayAgency || s.agency;
           var row = {
             a: s.agency, c: s.code,
-            n: stopLabel(s.name, info),
+            n: stopLabel(s.name, info, hasFavorite(s)),
             s: noArr
               ? noArrivalSubtitle(displayAgency, s.dist, info)
               : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
