@@ -385,7 +385,7 @@ const state = {
                               // OFFLINE_FALLBACK_MS to show the offline countdown
                               // without waiting out the 15 s request timeout
   arrTop: 0,                   // first visible arrival (scroll window)
-  selTrain: "",
+  selDetail: "",
   selLine: "",                // the route the cursor is on, "" = no cursor. This,
                               // not arrSel, is what draw() compares against: the
                               // cursor picks a ROUTE, and a route arrives more
@@ -778,7 +778,7 @@ function draw(fullMap) {
         // means the row you care about is still rendered the way you were
         // already reading it — a selection bar would recolor it instead.
         // Three comparisons against constants; allocates nothing.
-        const off = state.selLine !== "" && (state.selTrain && !state.selLocked ? a.t !== state.selTrain : a.line !== state.selLine);
+        const off = state.selLine !== "" && !matchesArrival(a, state.selLine, state.selDetail);
         const lineColor = (a.k && (off ? LINE_COLOR_CODES_DIM : LINE_COLOR_CODES)[a.k]) ||
           (off ? LINE_COLORS_DIM : LINE_COLORS)[colorIndexForLine(a.line)];
         const minFg = a.s
@@ -987,7 +987,7 @@ function tickArrivals() {
     // 60 s refresh fills, but avoid drawing a blank body meanwhile.
     state.arrivalsStatus = state.offline ? "No live data" : "No arrivals";
   }
-  if (state.selTrain && !state.selLocked) setArrSel(findArrival(state.selLine, state.selTrain));
+  if (state.selLine) restoreSelection();
   if (state.offline) buildOfflineText(now);
 }
 
@@ -1129,8 +1129,10 @@ function restorePinArrivals(pin, locked) {
   state.arrivalsAt = pin.arrivalsAt;
   state.arrivals = prepareArrivals(pin.arrivals);
   if (locked && pin.line) {
-    setArrSel(findArrival(pin.line));
-    state.selLocked = state.arrSel >= 0;
+    state.selLine = pin.line;
+    state.selDetail = pin.dest || "";
+    state.selLocked = true;
+    restoreSelection();
   }
   state.offline = true;
   tickArrivals();
@@ -1254,8 +1256,8 @@ function fetchArrivals() {
       // Keep the scroll window valid if a refresh returned fewer rows.
       if (state.arrTop >= state.arrivals.length) state.arrTop = 0;
       // Keep the cursor on the ROUTE it was on, wherever that route landed
-      // in the refreshed list; drop it if that route is no longer running.
-      if (state.selLine) setArrSel(findArrival(state.selLine, state.selLocked ? null : state.selTrain));
+      // in the refreshed list.
+      if (state.selLine) restoreSelection();
       state.arrivalsStatus = state.arrivals.length ? "" : "No arrivals";
       // A stale-but-successful response needs its footer built here: the
       // offline text is normally produced by tickArrivals, which will not run
@@ -1346,7 +1348,8 @@ function toggleFav() {
 function pinRoute() {
   const stop = state.stop;
   if (!stop) return;
-  if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0)) {
+  const dest = stop.agency === "CT" ? undefined : state.selDetail;
+  if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0, dest)) {
     state.pinMsg = "Pin unchanged";
     draw();
     return;
@@ -1355,6 +1358,7 @@ function pinRoute() {
   // but Up and Down go back to scrolling. Select NEVER exits the app — pinning
   // and leaving are separate acts (Up+Back leaves).
   state.selLocked = true;
+  state.selDetail = dest || "";
   state.pinMsg = "Pinned";
   // Tell the phone too, so its own record matches; nothing depends on the
   // answer, so do not hold anything open for it.
@@ -1375,28 +1379,37 @@ function pinRoute() {
 // visible and the press is unambiguous.
 
 // Put the route cursor on `i`, or clear it with -1. Because the cursor picks a
-// ROUTE, moving it means moving to the next row whose line DIFFERS — stepping
-// row by row would visibly do nothing while it crossed the other departures of
-// the route already selected.
-function findArrival(line, train) {
+// ROUTE, moving it means moving to the next row with a different route or destination.
+function matchesArrival(arrival, line, detail) {
+  return detail && arrival.t ? arrival.t === detail :
+    arrival.line === line && (!detail || arrival.dest === detail);
+}
+
+function restoreSelection() {
+  const selected = state.arrivals[state.arrSel];
+  if (selected && matchesArrival(selected, state.selLine, state.selDetail)) return;
   for (let i = 0; i < state.arrivals.length; i++) {
-    const arrival = state.arrivals[i];
-    if (train ? arrival.t === train : arrival.line === line) return i;
+    if (matchesArrival(state.arrivals[i], state.selLine, state.selDetail)) {
+      if (i !== state.arrSel) setArrSel(i);
+      return;
+    }
   }
-  return -1;
+  if (state.selLocked) state.arrSel = -1;
+  else setArrSel(-1);
 }
 
 function setArrSel(i) {
   if (i < 0 || !state.arrivals.length) {
     state.arrSel = -1;
     state.selLine = "";
-    state.selTrain = "";
+    state.selDetail = "";
     state.selLocked = false;
     return;
   }
   state.arrSel = i;
   state.selLine = state.arrivals[i].line;
-  state.selTrain = state.stop && state.stop.agency === "CT" ? state.arrivals[i].t || "" : "";
+  const arrival = state.arrivals[i];
+  state.selDetail = arrival.t ? (state.selLocked ? "" : arrival.t) : arrival.dest;
   state.arrTop = scrollTop(state.arrSel, state.arrTop, VISIBLE_ARRIVALS);
 }
 
@@ -1431,7 +1444,7 @@ function moveArrSel(dir) {
   for (;;) {
     i += dir;
     if (i < 0 || i >= state.arrivals.length) return; // no further route that way
-    if (state.stop.agency === "CT" || state.arrivals[i].line !== state.selLine) break;
+    if (!matchesArrival(state.arrivals[i], state.selLine, state.selDetail)) break;
   }
   setArrSel(i);
   draw();
@@ -1674,7 +1687,7 @@ function openMap() {
     if (!row) return;
     req = { cmd: "map", a: row[0] };
   } else {
-    if (!state.stop) return;
+    if (!state.stop || (state.selLocked && state.arrSel < 0)) return;
     const arrival = state.arrivals[state.arrSel >= 0 ? state.arrSel : state.arrTop];
     req = { cmd: "map", a: state.stop.agency, m: state.stop.code };
     if (arrival) {
@@ -2084,10 +2097,10 @@ new Button({
         // which lands it on a row you have just looked at. The screen is a
         // readout by default — a cursor nobody asked for implies a choice
         // that isn't there.
-        if (state.arrSel < 0 && state.arrivals.length) {
+        if (state.arrSel < 0 && !state.selLocked && state.arrivals.length) {
           state.downTimer = Timer.set(() => {
             state.downTimer = null;
-            if (state.mode === MODE_ARRIVALS && state.arrSel < 0 && state.arrivals.length) {
+            if (state.mode === MODE_ARRIVALS && state.arrSel < 0 && !state.selLocked && state.arrivals.length) {
               setArrSel(state.arrTop); // clears selLocked: a fresh cursor is
               draw();                  // being chosen, not yet committed
             }
