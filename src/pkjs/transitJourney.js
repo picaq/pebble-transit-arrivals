@@ -4,6 +4,7 @@ var schedule = require("./transitSchedule");
 var transit511 = require("./transit511");
 var journeyData = require("./caltrainJourneyData");
 var bartData = require("./bartJourneyData");
+var completion = require("./journeyCompletion");
 
 var MINUTE = 60000;
 var DAY = 24 * 60 * MINUTE;
@@ -277,7 +278,9 @@ function getJourney(req, fix, now) {
   }
   var stops = scheduleStops(route, originCode, trainNo, originWhen);
   var finalWhen = stops[stops.length - 1].when;
-  if (now > finalWhen + MAX_TRIP_AGE) {
+  var destinationIndex = req.d === undefined ? -1 : Number(req.d);
+  var tripIdentity = ["CT", trainNo, originCode, Math.round(anchor), destinationIndex].join(":");
+  if (now > finalWhen + MAX_TRIP_AGE && !completion.arrivalTime(tripIdentity, now)) {
     throw new Error("Caltrain trip " + trainNo + " has already ended");
   }
 
@@ -415,7 +418,14 @@ function getJourney(req, fix, now) {
   }
   if (req.s) response.progress.scheduleOnly = 1;
   if (lastGps !== undefined) response.lastGps = lastGps;
-  if (state === "terminal") {
+  var destinationArrived = destinationIndex >= 0 && destinationIndex < stops.length &&
+    source === "gps" && Math.abs(projected.m - stops[destinationIndex].m) <= ARRIVAL_RADIUS_M &&
+    projected.distance <= ARRIVAL_RADIUS_M;
+  var outsideRoute = !projected.ok && projected.reason === "offroute" &&
+    projected.distance > Math.min(460, Math.max(220, Number(fix && fix.accuracy) * 3 + 120));
+  var completionState = completion.update(req, now, destinationArrived, source === "gps" || outsideRoute,
+    outsideRoute, tripIdentity);
+  if (completionState.done) {
     response.done = 1;
     delete response.nextCode;
   }
@@ -652,6 +662,7 @@ function getBartJourney(req, fix, now) {
   var gpsAt = false;
   var gpsSegment = -1;
   var gpsFraction = 0;
+  var gpsOutsideRoute = false;
   var originDeparture = stops[0].when + delay;
   if (fix && isFinite(fix.lat) && isFinite(fix.lon) && isFinite(Number(fix.ts)) &&
       now - Number(fix.ts) <= MAX_FIX_AGE && Number(fix.ts) - now <= MAX_FIX_FUTURE &&
@@ -679,6 +690,7 @@ function getBartJourney(req, fix, now) {
       lengths[gi] = running;
     }
     var maxDistance = Math.min(500, Math.max(250, Number(fix.accuracy) * 3 + 120));
+    gpsOutsideRoute = bestDistance > maxDistance;
     if (bestDistance <= maxDistance && (now >= originDeparture - 90 * 1000 || along <= 250)) {
       gpsIndex = stops.length - 1;
       for (var gi2 = 0; gi2 < stops.length; gi2++) {
@@ -758,7 +770,12 @@ function getBartJourney(req, fix, now) {
     alert = upgradedAlert(req.alert, alert);
     if (alert) response.alert = alert;
   }
-  if (selected === stops.length - 1 && stops[selected].when + delay < now - MAX_TRIP_AGE) {
+  var bartDestinationArrived = destinationIndex >= 0 && source === "gps" && gpsAt &&
+    selected === destinationIndex;
+  var bartIdentity = ["BA", candidateTrip[0], origin, Math.round(anchor), destinationIndex].join(":");
+  var bartCompletion = completion.update(req, now, bartDestinationArrived,
+    gpsState === "gps" || gpsOutsideRoute, gpsOutsideRoute, bartIdentity);
+  if (bartCompletion.done) {
     response.done = 1;
     delete response.nextCode;
   }

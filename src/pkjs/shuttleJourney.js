@@ -1,5 +1,6 @@
 var maps = require("./transitMap");
 var tiles = require("./mapTile");
+var completion = require("./journeyCompletion");
 var commute = require("./transitCommute");
 var MINUTE = 60000;
 var current;
@@ -74,7 +75,7 @@ function position(session, fix, now) {
     heading = [point[0] - prev.point[0], point[1] - prev.point[1]];
   } else if (prev && fix.ts === prev.ts) heading = prev.heading;
   session.fix = { point: point, heading: heading, accuracy: fix.accuracy, ts: fix.ts,
-    detour: off > Math.max(100, fix.accuracy * 2) };
+    off: off, detour: off > Math.max(100, fix.accuracy * 2) };
   return session.fix;
 }
 
@@ -129,6 +130,12 @@ function progress(session, origin, gps, now) {
   return { selected: selected };
 }
 
+function freshFix(fix, now) {
+  return !!(fix && fix.accuracy != null && fix.accuracy >= 0 && fix.accuracy <= 80 &&
+    now - fix.ts >= -30000 && now - fix.ts <= 60000 &&
+    isFinite(fix.lat) && isFinite(fix.lon));
+}
+
 function frame(req, fix, now) {
   var trip = maps.shuttleTrip(req);
   if (!trip || !isFinite(req.at)) throw new Error("No shuttle run");
@@ -147,6 +154,13 @@ function frame(req, fix, now) {
   var call = calls[target];
   var live = prediction(session, target, now);
   var arrived = status.at && selected === target;
+  var destinationArrived = !req.pick && req.d !== undefined && req.d >= trip.index &&
+    req.d <= last && arrived;
+  var currentFix = freshFix(fix, now);
+  var outsideDistance = currentFix ? pathDistance([fix.lon * 79000, -fix.lat * 100000], session.pattern[5]) : 0;
+  var outsideRoute = !!(currentFix && outsideDistance > Math.max(250, fix.accuracy * 3 + 120));
+  var completionState = completion.update(req, now, destinationArrived, currentFix, outsideRoute,
+    "shuttle:" + key + ":" + target);
   if (!req.pick && !arrived && target >= selected) refreshPrediction(session, trip, target, now);
   var minutes = Math.ceil(((live ? live.when : call.when + session.delay) - now) / MINUTE);
   var source = live ? "Live" : gps && gps.detour ? "Off route" : session.delay ? "Est" : "Sched";
@@ -185,7 +199,7 @@ function frame(req, fix, now) {
     response.tracking = 1;
     response.lastGps = session.confirmed;
     if (alert > (req.alert || 0)) response.alert = alert;
-    if (!req.pick && status.at && selected === last) response.done = 1;
+    if (completionState.done) response.done = 1;
     return response;
   };
 }

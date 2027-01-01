@@ -1,6 +1,7 @@
 var data = require("./transitMapData");
 var tiles = require("./mapTile");
 var shortName = require("./transitMap").shortName;
+var completion = require("./journeyCompletion");
 var current;
 
 function distance(a, b) {
@@ -174,6 +175,21 @@ function destinationMinimum(route, gps, selected) {
   return Math.min(last, Math.max(route.origin, minimum));
 }
 
+function freshFix(fix, now) {
+  return !!(fix && fix.accuracy != null && fix.accuracy >= 0 && fix.accuracy <= 80 &&
+    now - fix.ts >= -30000 && now - fix.ts <= 60000 &&
+    isFinite(fix.lat) && isFinite(fix.lon));
+}
+
+function distanceFromRoute(route, fix) {
+  var point = [fix.lon * 79000, -fix.lat * 100000], best = Infinity;
+  for (var i = 0; i < route.shape.length - 1; i++) {
+    var hit = project(route, point, i);
+    if (hit.off < best) best = hit.off;
+  }
+  return best;
+}
+
 function frame(req, fix, now) {
   var key = [req.a, req.pattern, req.l, req.c, req.at].join(":");
   if (!current || key !== current.key || req.lastGps === undefined) current = start(req, key, now);
@@ -188,6 +204,13 @@ function frame(req, fix, now) {
   var onRoute = gps && !gps.detour;
   var at = onRoute && Math.abs(gps.along - route.calls[selected]) <= 65 &&
     distance(gps.point, route.stops[selected]) <= 85;
+  var destinationArrived = !req.pick && req.d !== undefined && req.d >= route.origin &&
+    req.d <= last && at && selected === target;
+  var currentFix = freshFix(fix, now);
+  var routeDistance = currentFix ? distanceFromRoute(route, fix) : 0;
+  var outsideRoute = !!(currentFix && routeDistance > Math.max(250, fix.accuracy * 3 + 120));
+  var completionState = completion.update(req, now, destinationArrived, currentFix, outsideRoute,
+    "bus:" + key + ":" + target);
   var alert = 0;
   if (!req.pick && onRoute && req.d === target && target >= selected && target > route.origin) {
     if (target === selected && at) alert = 2;
@@ -222,7 +245,7 @@ function frame(req, fix, now) {
     response.tracking = 1;
     response.lastGps = route.confirmed;
     if (alert > (req.alert || 0)) response.alert = alert;
-    if (!req.pick && at && selected === last) response.done = 1;
+    if (completionState.done) response.done = 1;
     return response;
   };
 }

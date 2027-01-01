@@ -26,7 +26,7 @@ import Button from "pebble/button";
 import Vibes from "pebble/vibes";
 import Timer from "timer";
 import protocol from "./protocol";
-import { savePin, loadPin, clearPin, saveRows, loadRows } from "./pinned";
+import { savePin, loadPin, clearRecord, saveRows, loadRows, readRecord, writeRecord } from "./pinned";
 
 // NOTE ON CODE SIZE: this module's compiled bytecode loads into the same
 // 32 KB XS arena as the runtime heap (playbook §B) — keep the watch side
@@ -362,7 +362,6 @@ const state = {
   mapReq: null,
   mapRouteReq: null,
   mapParent: MODE_LIST,
-  mapAgencySel: 0,
   mapPending: false,
   mapTop: 0,
   mapTapAt: 0,
@@ -382,7 +381,6 @@ const state = {
   top: 0,                     // first visible row index (scroll window)
   stop: null,                 // stop shown on the ARRIVALS screen
   stopTitle: undefined,       // ARRIVALS header text; undefined = needs fitting
-  stopIsFav: false,           // cached — reading favorites re-parses JSON, keep out of draw()
   arrivals: [],               // [{line, dest, min, s?, whenMs, + display fields fitted in draw()}]
   arrivalsAt: 0,              // Date.now() when the shown arrivals were fetched —
                               // the anchor the offline countdown ticks against.
@@ -865,7 +863,7 @@ function draw(fullMap) {
     } else if (state.offline) {
       render.drawText(state.offlineText, fontSub, GRAY, fx, fy);
     } else if (state.stop) {
-      render.drawText(state.stopIsFav ? HINT_IS_FAV : HINT_NOT_FAV,
+      render.drawText(state.stop.fav ? HINT_IS_FAV : HINT_NOT_FAV,
                       fontSub, GRAY, fx, fy);
     }
   }
@@ -992,13 +990,7 @@ function tickArrivals() {
     // 60 s refresh fills, but avoid drawing a blank body meanwhile.
     state.arrivalsStatus = state.offline ? "No live data" : "No arrivals";
   }
-  if (state.selTrain && !state.selLocked) {
-    let index = -1;
-    for (let i = 0; i < state.arrivals.length; i++) {
-      if (state.arrivals[i].t === state.selTrain) { index = i; break; }
-    }
-    setArrSel(index);
-  }
+  if (state.selTrain && !state.selLocked) setArrSel(findArrival(state.selLine, state.selTrain));
   if (state.offline) buildOfflineText(now);
 }
 
@@ -1031,7 +1023,7 @@ function fetchNearby(fresh) {
     state.status = "Finding stops…";
     draw();
   }
-  protocol.nearbyStops(fresh)
+  protocol.request({ cmd: "nearby", fresh: fresh ? 1 : undefined })
     .then(resp => {
       state.nearbyPending = false;
       state.listRefreshing = false;
@@ -1104,7 +1096,7 @@ function fetchMore() {
   // "connected" handler. A voluntary refresh (Up-at-top, or a settings change)
   // still reloads and re-baselines page-0, which clears this flag.
   state.paginated = true;
-  protocol.moreStops(state.moreOff, state.morePage)
+  protocol.request({ cmd: "nearby", more: 1, off: state.moreOff, page: state.morePage })
     .then(resp => {
       state.nearbyPending = false;
       if (state.mode === MODE_AGENCIES || state.mode === MODE_MAP) return;
@@ -1155,7 +1147,6 @@ function openArrivals(stop) {
   state.mode = MODE_ARRIVALS;
   state.stop = stop;
   state.stopTitle = undefined;    // refitted in-frame by draw() (HEADER_TEXT_W)
-  state.stopIsFav = stop.fav; // rows arrive flagged from the phone
   // Release the list rows' fitted text while this screen's refresh cycles
   // own the heap — draw() refits the visible rows on return. Frees ~1 KB
   // of chunk space on a heap that crashes over less (playbook §B).
@@ -1242,7 +1233,7 @@ function fetchArrivals() {
       draw();
     }
   }, OFFLINE_FALLBACK_MS);
-  protocol.arrivals(requested.agency, requested.code, state.arrLimit)
+  protocol.request({ cmd: "arrivals", agency: requested.agency, stop: requested.code, lim: state.arrLimit })
     .then(resp => {
       state.arrivalsPending = false;
       state.refreshing = false; // release the hold before any early return
@@ -1317,13 +1308,13 @@ function clearOfflineFallback() {
 
 
 // Set the current stop's favorite state on the phone (which owns the list).
-// We send the state we WANT, not a flip — see protocol.setFav. In-flight
+// We send the state we WANT, not a flip. In-flight
 // guard so repeated triggers can't stack request cycles (playbook §B).
 function toggleFav() {
   if (!state.stop || state.favPending) return;
   state.favPending = true;
   const stop = state.stop;
-  protocol.setFav(stop.agency, stop.code, stop.name, stop.fav ? 0 : 1)
+  protocol.request({ cmd: "fav", a: stop.agency, c: stop.code, n: stop.name, w: stop.fav ? 0 : 1 })
     .then(resp => {
       state.favPending = false;
       stop.fav = !!resp.fav;
@@ -1338,7 +1329,6 @@ function toggleFav() {
         }
       }
       if (state.stop === stop) {
-        state.stopIsFav = stop.fav;
         draw(); // footer hint updates
       }
     })
@@ -1371,7 +1361,7 @@ function pinRoute() {
   state.pinMsg = "Pinned";
   // Tell the phone too, so its own record matches; nothing depends on the
   // answer, so do not hold anything open for it.
-  protocol.setPin(stop.agency, stop.code, stop.name, state.selLine || 0);
+  protocol.send({ cmd: "pin", a: stop.agency, c: stop.code, n: stop.name, l: state.selLine || undefined });
   draw();
 }
 
@@ -1422,12 +1412,12 @@ function backTap() {
     // across leaving and reopening the app. This press UNPINS it and nothing
     // else: the screen stays, so undoing a pin never also costs you the stop
     // you are reading. A second Back then returns to the list as usual.
-    if (!clearPin()) {
+    if (!clearRecord("pin.v1")) {
       state.pinMsg = "Pin unchanged";
       draw();
       return;
     }
-    protocol.clearPin();   // fire and forget; the watch's record is the real one
+    protocol.send({ cmd: "pin", clear: 1 });   // fire and forget; the watch's record is the real one
     setArrSel(-1);
     state.pinMsg = "Unpinned";
     draw();
@@ -1563,7 +1553,7 @@ function drawMap() {
     return;
   }
   if (data.tile) {
-    render.drawText(data.footer, fontSub, SUB_GRAY, 4, render.height - 18);
+    render.drawText(state.mapStatus || data.footer, fontSub, SUB_GRAY, 4, render.height - 18);
     if (!data.page && (data.a === "CT" || data.a === "BA")) {
       drawCircleMarker(BLACK, 76, render.height - 16, false);
       render.drawText("Transfer", fontSub, SUB_GRAY, 84, render.height - 18);
@@ -1648,7 +1638,7 @@ function fetchMap(offset, targetTop) {
       paintMapPlane(resp, bytes);
       if (resp.next) {
         req.layer = resp.next;
-        protocol.transitMap(req).then(received).catch(failed);
+        protocol.request(req).then(received).catch(failed);
         return;
       }
     } else {
@@ -1663,12 +1653,19 @@ function fetchMap(offset, targetTop) {
       if (resp.alert === 1) Vibes.shortPulse();
       else Vibes.doublePulse();
     }
-    if (resp.done && !req.pick) stopRefreshTimer();
+    if (resp.done && !req.pick) {
+      clearRecord("trip.v1");
+      releaseMap(true);
+      state.mapReq = state.mapRouteReq = null;
+      state.mapPending = false;
+      closeArrivals();
+      return;
+    }
     state.mapPending = false;
     state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - resp.start);
     draw();
   }
-  protocol.transitMap(req).then(received).catch(failed);
+  protocol.request(req).then(received).catch(failed);
 }
 
 function openMap() {
@@ -1678,7 +1675,6 @@ function openMap() {
   if (parent === MODE_AGENCIES) {
     const row = state.agencyRows[state.agencySel];
     if (!row) return;
-    state.mapAgencySel = state.agencySel;
     req = { cmd: "map", a: row[0] };
   } else {
     if (!state.stop) return;
@@ -1736,6 +1732,7 @@ function toggleJourney() {
   stopRefreshTimer();
   if (!req.track && state.mapData) req.pattern = state.mapData.pattern;
   req.track = req.track ? 0 : 1;
+  if (!req.track) clearRecord("trip.v1");
   req.geo = 0;
   req.pick = -req.track;
   req.d = req.alert = undefined;
@@ -1781,8 +1778,9 @@ function closeMap() {
   state.mapRouteReq = null;
   state.mapPending = false;
   if (state.mapParent === MODE_AGENCIES) {
+    const selectedAgency = state.agencySel;
     openAgencies();
-    state.agencySel = state.mapAgencySel;
+    state.agencySel = selectedAgency;
     state.agencyTop = Math.max(0, state.agencySel - VISIBLE_AGENCIES + 1);
   } else {
     state.mode = MODE_ARRIVALS;
@@ -1871,7 +1869,7 @@ function fetchAgencies(code, want) {
   state.agencyPending = true;
   state.agencyStatus = "";
   draw();
-  protocol.agencies(code, want).then(resp => {
+  protocol.request({ cmd: "agencies", a: code, w: want }).then(resp => {
     state.agencyPending = false;
     if (state.mode !== MODE_AGENCIES) return;
     state.agencyRows = resp.agencies || [];
@@ -1947,6 +1945,7 @@ new Button({
       if (type === "back") state.backHeld = false;
       if (type === "up") {
         state.upHeld = false;
+        if (!state.chordFired && !state.backHeld && state.mode === MODE_MAP) mapButton("up");
         if (state.upTimer) {
           Timer.clear(state.upTimer);
           state.upTimer = null;
@@ -1990,8 +1989,13 @@ new Button({
     // gesture that is not a hold at all.
     if (type === "back") state.backHeld = true;
     if (type === "up") state.upHeld = true;
-    if (state.mode !== MODE_MAP && state.backHeld && state.upHeld) {
+    if (state.backHeld && state.upHeld && (state.mode !== MODE_MAP || (state.mapReq && state.mapReq.track))) {
       state.chordFired = true;
+      if (state.mode === MODE_MAP && !writeRecord("trip.v1", [state.mapReq, state.stop])) {
+        state.mapStatus = "Trip not saved";
+        draw();
+        return;
+      }
       if (state.upTimer) { Timer.clear(state.upTimer); state.upTimer = null; }
       watch.exit();
       return;
@@ -2045,7 +2049,7 @@ new Button({
           releaseMap(true);
           fetchMap();
         }, LONGPRESS_MS);
-      } else if (type !== "back") mapButton(type);
+      } else if (type !== "back" && type !== "up") mapButton(type);
     } else if (state.mode === MODE_AGENCIES) {
       if (type === "select" && !state.agencyPending && Date.now() >= state.agencyOkAt) {
         if (!state.selTimer) state.selTimer = Timer.set(() => {
@@ -2151,11 +2155,18 @@ state.status = watch.connected.app ? "Connecting…" : "Waiting for phone…";
 // With Bluetooth off the phone cannot answer at all, so without this the list
 // screen was simply empty — the pinned stop was remembered and nothing else.
 {
-  const pin = loadPin();
-  if (pin && pin.arrivals.length) {
+  const trip = readRecord("trip.v1");
+  const pin = trip ? null : loadPin();
+  if (trip && trip[0] && trip[0].track && trip[1]) {
+    state.mode = MODE_MAP;
+    state.mapReq = state.mapRouteReq = trip[0];
+    state.mapReq.pick = 0;
+    state.mapParent = MODE_ARRIVALS;
+    state.stop = trip[1];
+    state.refreshTimer = Timer.repeat(refreshJourney, 30000);
+  } else if (pin && pin.arrivals.length) {
     state.mode = MODE_ARRIVALS;
     state.stop = pin.stop;
-    state.stopIsFav = pin.stop.fav;
     restorePinArrivals(pin, true);
     state.refreshTimer = Timer.repeat(fetchArrivals, 60000);
   } else restoreSavedRows();
