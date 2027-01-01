@@ -417,7 +417,13 @@ function caltrainArrivalsForDate(code, now, serviceDate) {
 }
 
 function destinationKey(arrival) {
-  return String(arrival.dest || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return String(arrival.dest || "").toLowerCase()
+    .replace(/\bstreet\b/g, "st")
+    .replace(/\bavenue\b/g, "ave")
+    .replace(/\bboulevard\b/g, "blvd")
+    .replace(/\bdrive\b/g, "dr")
+    .replace(/\broad\b/g, "rd")
+    .replace(/[^a-z0-9]/g, "");
 }
 
 function routeKey(arrival) {
@@ -431,29 +437,135 @@ function sameRoute(a, b) {
     (x.length >= 5 && y.indexOf(x) === 0) || (y.length >= 5 && x.indexOf(y) === 0);
 }
 
+function matchingDirection(a, b) {
+  var aDir = a.dir || a.direction || "";
+  var bDir = b.dir || b.direction || "";
+  return !aDir || !bDir || String(aDir) === String(bDir);
+}
+
+function sameVehicleNearServiceTime(arrival, candidate) {
+  var aimed = Number(arrival.scheduledWhen || arrival.q);
+  if (isFinite(aimed)) return Math.abs(candidate.when - aimed) <= 60000;
+  return Math.abs(candidate.when - arrival.when) <= 6 * 60 * 60000;
+}
+
+function canonicalDestination(a, b) {
+  var left = String(a.dest || "");
+  var right = String(b.dest || "");
+  if (!left || !right || !sameRoute(a, b)) return "";
+  return left.length <= right.length ? left : right;
+}
+
+function candidateForLive(arrival, scheduled, matched) {
+  // Provider trip ids (BART) and train numbers (Caltrain) are stronger than
+  // headsign text, which commonly differs between SIRI and GTFS.
+  for (var i = 0; i < scheduled.length; i++) {
+    var candidate = scheduled[i];
+    if (matched[i] || !matchingDirection(arrival, candidate)) continue;
+    if (!sameVehicleNearServiceTime(arrival, candidate)) continue;
+    if (arrival.v && candidate.v && String(arrival.v) === String(candidate.v)) return i;
+    if (arrival.t && candidate.t && String(arrival.t) === String(candidate.t)) return i;
+  }
+
+  if (!arrival.line) return -1;
+  var anchor = arrival.scheduledWhen || arrival.q;
+  if (isFinite(anchor)) {
+    var anchored = -1;
+    var anchoredCount = 0;
+    for (var j = 0; j < scheduled.length; j++) {
+      var aimedCandidate = scheduled[j];
+      if (aimedCandidate.line !== arrival.line || !matchingDirection(arrival, aimedCandidate) ||
+          Math.abs(aimedCandidate.when - anchor) > 60000) continue;
+      anchored = j;
+      anchoredCount++;
+    }
+    // Aimed time is an authoritative trip anchor. Permit a provider headsign
+    // alias only when it identifies one scheduled call on this line/direction.
+    if (anchoredCount > 1) {
+      var destinationMatch = -1;
+      var destinationMatches = 0;
+      for (var m = 0; m < scheduled.length; m++) {
+        if (scheduled[m].line === arrival.line && matchingDirection(arrival, scheduled[m]) &&
+            Math.abs(scheduled[m].when - anchor) <= 60000 && arrival.dest && scheduled[m].dest &&
+            sameRoute(arrival, scheduled[m])) {
+          destinationMatch = m;
+          destinationMatches++;
+        }
+      }
+      if (destinationMatches === 1) anchored = destinationMatch;
+      else return -1;
+    }
+    return anchoredCount > 0 && !matched[anchored] ? anchored : -1;
+  }
+
+  var best = -1;
+  var bestDiff = Infinity;
+  var secondDiff = Infinity;
+  for (var k = 0; k < scheduled.length; k++) {
+    var candidateByDest = scheduled[k];
+    if (matched[k] || candidateByDest.line !== arrival.line ||
+        !matchingDirection(arrival, candidateByDest) || !sameRoute(arrival, candidateByDest)) continue;
+    var diff = Math.abs(candidateByDest.when - arrival.when);
+    if (diff < bestDiff) { secondDiff = bestDiff; bestDiff = diff; best = k; }
+    else if (diff < secondDiff) secondDiff = diff;
+  }
+  return best >= 0 && bestDiff <= 5 * 60000 && secondDiff - bestDiff > 90000
+    ? best : -1;
+}
+
+function annotateScheduleMatches(arrivals, scheduled) {
+  var matched = {};
+  arrivals.forEach(function (arrival) {
+    var i = candidateForLive(arrival, scheduled, matched);
+    if (i < 0) return;
+    matched[i] = true;
+    var scheduleWhen = scheduled[i].when;
+    var liveKey = destinationKey(arrival);
+    var scheduledKey = destinationKey(scheduled[i]);
+    var canonical = canonicalDestination(arrival, scheduled[i]);
+    if (canonical) {
+      arrival.dest = canonical;
+      scheduled[i].dest = canonical;
+      for (var j = 0; j < scheduled.length; j++) {
+        var relatedScheduleKey = destinationKey(scheduled[j]);
+        if (scheduled[j].line === scheduled[i].line && scheduled[j].dest &&
+            matchingDirection(scheduled[i], scheduled[j]) &&
+            (relatedScheduleKey === liveKey || relatedScheduleKey === scheduledKey)) {
+          scheduled[j].dest = canonical;
+        }
+      }
+      for (var k = 0; k < arrivals.length; k++) {
+        var relatedLiveKey = destinationKey(arrivals[k]);
+        if (arrivals[k].line === arrival.line && arrivals[k].dest &&
+            matchingDirection(arrival, arrivals[k]) &&
+            (relatedLiveKey === liveKey || relatedLiveKey === scheduledKey)) {
+          arrivals[k].dest = canonical;
+        }
+      }
+    }
+    if (!arrival.s && (arrival.q || Math.abs(arrival.when - scheduleWhen) > 120000)) {
+      // Keep an authoritative aimed/previous q (which may include seconds)
+      // instead of replacing it with a minute-floored GTFS value.
+      if (!arrival.q && isFinite(arrival.scheduledWhen) &&
+          Math.abs(arrival.scheduledWhen - scheduleWhen) <= 60000) {
+        arrival.q = arrival.scheduledWhen;
+      } else if (!arrival.q) {
+        arrival.q = scheduleWhen;
+      }
+    }
+  });
+  return matched;
+}
+
 function supplementArrivals(arrivals, scheduled, limit, agency) {
   var result = arrivals.slice();
+  var matched = annotateScheduleMatches(arrivals, scheduled);
   var counts = {};
   arrivals.forEach(function (arrival) {
     var key = routeKey(arrival);
     counts[key] = (counts[key] || 0) + 1;
   });
   var hasLive = arrivals.some(function (arrival) { return !arrival.s; });
-  var matched = {};
-  arrivals.forEach(function (arrival) {
-    var best = -1;
-    var bestDiff = Infinity;
-    scheduled.forEach(function (candidate, i) {
-      if (matched[i]) return;
-      if (arrival.t && candidate.t) {
-        if (arrival.t !== candidate.t) return;
-      } else if (!sameRoute(arrival, candidate)) return;
-      var diff = Math.abs((arrival.scheduledWhen || arrival.q || arrival.when) - candidate.when);
-      if (diff < bestDiff) { best = i; bestDiff = diff; }
-    });
-    if (best >= 0 && ((arrival.t && arrival.t === scheduled[best].t) ||
-        bestDiff <= 5 * 60000)) matched[best] = true;
-  });
   for (var i = 0; i < scheduled.length && result.length < limit; i++) {
     var candidate = scheduled[i];
     var key = routeKey(candidate);
@@ -576,6 +688,7 @@ module.exports = {
   getArrivals: getArrivals,
   getNextScheduledArrivals: getNextScheduledArrivals,
   supplementArrivals: supplementArrivals,
+  annotateScheduleMatches: annotateScheduleMatches,
   getServiceTimes: getServiceTimes,
   getStopArrivals: getStopArrivals,
   hasArrivalsWithin: hasArrivalsWithin,

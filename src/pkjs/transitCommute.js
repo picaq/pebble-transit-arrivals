@@ -249,22 +249,8 @@ function parseRTPIArrivals(agency, stopCode, now, body) {
 }
 
 function addScheduleComparisons(agency, stopCode, arrivals, now) {
-  var scheduled = schedules.getServiceTimes(agency, stopCode, now);
-  for (var i = 0; i < arrivals.length; i++) {
-    var live = arrivals[i];
-    if (live.s) continue;
-    var best = null;
-    var bestDiff = Infinity;
-    for (var j = 0; j < scheduled.length; j++) {
-      if (String(scheduled[j].line) !== String(live.line)) continue;
-      var diff = Math.abs(scheduled[j].when - live.when);
-      if (diff < bestDiff) {
-        best = scheduled[j];
-        bestDiff = diff;
-      }
-    }
-    if (best && bestDiff > 120000) live.q = best.when;
-  }
+  schedules.annotateScheduleMatches(arrivals,
+    schedules.getNextScheduledArrivals(agency, stopCode, now, 10));
 }
 
 function getAgencyArrivals(agency, stopCode, limit, now, cb, predictionsOnly) {

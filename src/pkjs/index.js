@@ -223,7 +223,7 @@ function saveSettings(settings) {
 // cached — "load more" pages (buildMoreRows) are not, so a launch never
 // flashes a long list.
 var ROWS_CACHE_KEY = "rows.v2";
-var ROWS_CACHE_VERSION = 5;
+var ROWS_CACHE_VERSION = 6;
 var PAGE_SEEN_KEY = "pageSeen.v1";
 
 function listStopKey(agency, code) {
@@ -795,31 +795,32 @@ function formatDistM(m) {
 // is ~30 chars, at Market & 5th) rather than as a display cap.
 var LINES_CHAR_BUDGET = 60;
 var LIVE_ROW_HORIZON_MS = 70 * 60000;
-function dirLinesSuffix(info) {
-  if (!info) return "";
-  var s = "";
-  if (info.dirs.length) s += " · " + info.dirs.slice(0, 2).join("/");
-  if (info.lines.length) {
-    var lines = "";
-    for (var i = 0; i < info.lines.length; i++) {
-      var next = lines ? lines + "," + info.lines[i] : info.lines[i];
-      if (next.length > LINES_CHAR_BUDGET) break; // payload backstop only
-      lines = next;
-    }
-    s += " · " + lines;
+function compareLineCodes(a, b) {
+  var left = /^(\D*)(\d+)(.*)$/.exec(a);
+  var right = /^(\D*)(\d+)(.*)$/.exec(b);
+  if (left && right && left[1] === right[1]) {
+    var numberDiff = Number(left[2]) - Number(right[2]);
+    if (numberDiff) return numberDiff;
+    if (left[3] !== right[3]) return left[3] < right[3] ? -1 : 1;
   }
-  return s;
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function linesSuffix(info) {
   if (!info || !info.lines.length) return "";
+  var codes = info.lines.slice().sort(compareLineCodes);
   var lines = "";
-  for (var i = 0; i < info.lines.length; i++) {
-    var next = lines ? lines + "," + info.lines[i] : info.lines[i];
+  for (var i = 0; i < codes.length; i++) {
+    var next = lines ? lines + "," + codes[i] : codes[i];
     if (next.length > LINES_CHAR_BUDGET) break;
     lines = next;
   }
   return lines ? " · " + lines : "";
+}
+
+function dirLinesSuffix(info) {
+  if (!info) return "";
+  return (info.dirs.length ? " · " + info.dirs.slice(0, 2).join("/") : "") + linesSuffix(info);
 }
 
 function noArrivalSubtitle(agency, dist, info) {

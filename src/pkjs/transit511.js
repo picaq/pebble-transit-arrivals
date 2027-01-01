@@ -990,7 +990,9 @@ function serveArrivals(list, asof, agency) {
     if (list[i].t) a.t = list[i].t;
     if (list[i].v) a.v = list[i].v;
     if (list[i].h) a.h = list[i].h;
-    if (list[i].q) a.q = list[i].q;
+    var comparison = list[i].scheduledWhen || list[i].q;
+    if (!list[i].s && isFinite(comparison) && comparison > 0 &&
+        Math.abs(list[i].when - comparison) > 120000) a.q = comparison;
     if (agency === "BA" && list[i].scheduledWhen) a.u = list[i].scheduledWhen;
     out.push(a);
   }

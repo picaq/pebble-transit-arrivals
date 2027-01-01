@@ -5,7 +5,7 @@ stop has no usable live prediction. A schedule-only arrival carries `s:1`; the
 watch shows its gray minute in the left column. A live estimate stays in the
 left column, and its scheduled minute appears in gray after the line label
 only when the two differ by more than two minutes. The schedule minute counts
-down on the watch along with the live estimate. An RTPI record whose
+down on the watch along with the live estimate. A matched timetable call belongs to the live row, even when the provider and GTFS use different headsign text. Explicit aimed times and verified trip identity take precedence over text matching; an ambiguous call must remain separate. When a live and timetable headsign refer to the same terminal, use the shorter display name for both. An RTPI record whose
 `schedulePrediction` flag is true is schedule-only for display.
 
 The stop list dims any checked stop without a reliable live prediction due
