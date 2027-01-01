@@ -222,7 +222,7 @@ function saveSettings(settings) {
 // pull-to-refresh still forces fresh:1. Only the normal page-0 list is
 // cached — "load more" pages (buildMoreRows) are not, so a launch never
 // flashes a long list.
-var ROWS_CACHE_KEY = "rows.v1";
+var ROWS_CACHE_KEY = "rows.v2";
 var ROWS_CACHE_VERSION = 5;
 var PAGE_SEEN_KEY = "pageSeen.v1";
 
@@ -1061,7 +1061,7 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         return respond(req.id, { type: "error", message: "Settings changed; refresh stops" });
       }
       var infoFor = function (agency, code) {
-        return infoByAgency[agency] && infoByAgency[agency][code];
+        return transit.stopInfoFor(agency, code, infoByAgency[agency]);
       };
       var status = {}; // "AGENCY:code" -> {dist, name, hasArr}
       (favStatus || []).forEach(function (f) {
@@ -1336,7 +1336,7 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
 
       var finish = function () {
         var infoFor = function (a, c) {
-          return infoByAgency[a] && infoByAgency[a][c];
+          return transit.stopInfoFor(a, c, infoByAgency[a]);
         };
         var rows = [];
         stops.forEach(function (s) {

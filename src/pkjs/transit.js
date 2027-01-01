@@ -142,7 +142,7 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, agencies) {
         finish((arrivals || []).filter(function (arrival) {
           return arrival.line === "251";
         }), asof || now);
-      });
+      }, "251");
     return;
   }
   transit511.getArrivals(agency, stopCode, apiKey, limit, cb);
@@ -177,8 +177,20 @@ function stopInfoKnown(agency, code, map) {
   // for the arrivals screen. Its scheduled entries establish a quiet stop;
   // absent entries remain unknown because the live lookup failed.
   if (!map) return false;
-  return !map.scheduleOnly ||
-    (!!map[code] && schedules.hasScheduleFallback(agency, code));
+  return !map.scheduleOnly || schedules.hasScheduleFallback(agency, code);
+}
+
+function stopInfoFor(agency, code, map) {
+  var info = map && map[code];
+  if (!schedules.hasBundledSchedule(agency)) return info;
+  var known = schedules.getKnownLines(agency, code);
+  if (!known.length) return info;
+  var lines = info ? info.lines.slice() : [];
+  known.forEach(function (line) {
+    line = transit511.lineToken(agency, line);
+    if (line && lines.indexOf(line) < 0) lines.push(line);
+  });
+  return { dirs: info ? info.dirs : [], lines: lines, liveTimes: info ? info.liveTimes : [] };
 }
 
 function getStopInfo(agency, apiKey, cb) {
@@ -196,10 +208,7 @@ function getStopInfo(agency, apiKey, cb) {
         var bus = !busErr && busMap && busMap["341949"];
         if (bus) {
           var entry = map[HILLSDALE_CODE];
-          (bus.lines || []).forEach(function (line) {
-            if (entry.lines.indexOf(line) < 0) entry.lines.push(line);
-          });
-          entry.liveTimes = (entry.liveTimes || []).concat(bus.liveTimes || []);
+          entry.liveTimes = (entry.liveTimes || []).concat(bus.live251 || []);
         }
         cb(null, map);
       });
@@ -213,5 +222,6 @@ module.exports = {
   getArrivals: getArrivals,
   getFavoriteStatus: getFavoriteStatus,
   getStopInfo: getStopInfo,
+  stopInfoFor: stopInfoFor,
   stopInfoKnown: stopInfoKnown
 };

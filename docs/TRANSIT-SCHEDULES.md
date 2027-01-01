@@ -8,22 +8,56 @@ only when the two differ by more than two minutes. The schedule minute counts
 down on the watch along with the live estimate. An RTPI record whose
 `schedulePrediction` flag is true is schedule-only for display.
 
-The stop list treats a scheduled stop as available when a live or scheduled
-arrival falls within 135 minutes. If neither source has an arrival in that
-window, the row is dimmed and labeled “no arrivals.” The 135-minute rule
-covers Caltrain, HCC, FCC, and route 251 at two SamTrans stops; BART and Muni
-have no schedule fallback in this app.
+The stop list dims any checked stop without a reliable live prediction due
+within the next 70 minutes. The subtitle shows “no arrivals” followed by the
+known serving lines. Schedule-only stops stay dimmed, but their arrivals screen
+shows upcoming gray schedule values, including later covered service dates.
+Both live and scheduled waits of 130 minutes or more display the local arrival
+clock time. Without a usable live map or a known timetable, stop status stays
+unknown.
 
-If 511's agency-wide status request fails, a schedule-only status map is
-partial. Stops without supported timetable data remain unknown rather than
-being dimmed for lack of live data. The same applies if a dated feed does
-not cover the full 135-minute window. A scheduled arrival that is known
-within the window still makes its stop available.
+## Bundled bus, light rail and ferry timetables
+
+The phone uses the [official 511 GTFS operator feeds](https://511.org/open-data/transit)
+for Muni (SF), AC Transit (AC), Golden Gate Transit (GG), SamTrans (SM), and
+SF Bay Ferry (SB). These cover the default 511 agencies alongside the existing
+Caltrain and BART bundles. Other configured 511 operators use any aimed times
+supplied by live StopMonitoring until a timetable is bundled for them.
+
+| Feed | Version | Service-date coverage |
+|---|---|---|
+| SF | 20261208 | 2026-12-05 – 2027-01-29 |
+| AC | 20261215 | 2026-08-09 – 2027-04-03 |
+| GG | 20261124 | 2026-09-13 – 2027-01-09 |
+| SM | 20261216 | 2026-11-15 – 2027-06-19 |
+| SB | 20261230 | 2026-11-02 – 2027-02-28 |
+
+Each stop stores compact route/headsign time vectors grouped by the GTFS
+service calendar. The phone loads agency data when needed and checks exact
+service dates, including calendar additions and removals and calls beyond
+24:00. It searches forward through the feed's supported dates for upcoming
+arrivals, retaining both boarding and alighting calls so terminal arrivals
+remain visible. The special SamTrans 251 timetable at Hillsdale and Bridgepointe
+retains its existing holiday-calendar handling. The shared shuttle stop counts
+only live 251 predictions from SamTrans.
+
+The generated data is phone-side only (approximately 3.8 MB of source), with no
+new watch resources. Fetch the desired operator ZIP via the 511 `datafeeds`
+endpoint, then regenerate the selected agency, for example:
+
+```sh
+python3 scripts/generate-bundled-stop-schedules.py --agency GG --gg /tmp/transit-map-GG.zip
+```
+
+The generator validates the stop ID/code mapping and retains the source feed
+start and end. The weekly coverage check reports expired bundles and warns
+within 30 days of expiry. A new GTFS snapshot is required to extend timetable
+coverage; calendar dates alone cannot invent departure times beyond the feed.
 
 ## Host-side coverage check
 
 Run `python3 scripts/check-schedule-coverage.py` to report the checked-in
-Caltrain, SamTrans 251, and BART journey service-date coverage against the
+Caltrain, SamTrans 251, five bundled 511 operator timetables, and BART service-date coverage against the
 host's current date. It warns when a bundle ends within 30 days and exits
 nonzero once a bundle's latest supported date has passed. The weekly
 read-only GitHub Actions workflow also supports `workflow_dispatch`; it only
@@ -43,7 +77,7 @@ describe its bundled GTFS snapshot; SamTrans 251 uses its own nested
 
 ## BART journey tracking
 
-BART journey tracking uses the official static GTFS trip and stop times bundled
+BART schedule fallback and journey tracking use the official static GTFS trip and stop times bundled
 in `src/pkjs/bartJourneyData.js`. The snapshot combines BART's feed through
 January 10, 2027 (`google_transit_20260810-20270108_v06.zip`) and the feed
 effective January 11, 2027 (downloaded as `google_transit.zip`). The service
@@ -92,9 +126,7 @@ maps each scheduled stop time to its train. The app uses the local
 phone timezone for calendar dates and represents the feed's weekend and
 special-service exceptions separately; special dates are not treated as
 weekends. It considers the prior service date as well so after-midnight trains
-whose GTFS time is greater than 24:00 remain available. Fallback arrival searches also consider the next service date within the 135-minute lookahead across midnight. SamTrans and the shuttle schedules use the same adjacent-date rule for fallback arrivals. The stop-info map
-includes scheduled trains too, so a stop with a schedule fallback is not
-dimmed or labeled “no arrivals.”
+whose GTFS time is greater than 24:00 remain available. Arrival-page fallback searches continue through valid service dates to find upcoming trains. The narrower 135-minute window remains for schedule comparison and map lookups. SamTrans and the shuttle schedules use exact service dates as well. The stop-info map retains known route types, and lack of a live arrival within 70 minutes dims the row.
 
 In this snapshot, weekend-service exceptions are 2026-11-26, 2026-12-25, and
 2027-01-01. Special-service exceptions are 2026-11-27, 2026-12-24, and
@@ -284,8 +316,7 @@ both shuttle toggles are enabled. When a 251 arrival is available, at least
 one is kept in each requested arrivals page, even when earlier shuttle
 departures would otherwise fill the page.
 
-The shared Hillsdale list row also counts 251 arrivals within the 135-minute
-availability window, regardless of the SamTrans toggle. Pinned arrivals retain
+The shared Hillsdale list row also counts live 251 predictions within 70 minutes, regardless of the SamTrans toggle. Pinned arrivals retain
 their schedule-only styling when reopened offline.
 
 A live 251 prediction takes priority over a schedule-only 251 entry when

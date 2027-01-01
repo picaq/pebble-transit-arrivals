@@ -171,7 +171,7 @@ before inventing a size.
   trimming oldest hidden history first (active favorites may exceed 100);
   only the 10 nearest appear in the opening favorites block;
   edited from the watch’s “fav” request and the Clay page’s show/hide
-  toggles), the cached rows list (`rows.v1`), the 7-day stop caches
+  toggles), the cached rows list (`rows.v2`), the 7-day stop caches
   (`stops511.v3.<AGENCY>` — v3 since BART stop codes became station-direction;
   `dropStaleStopCaches()` sweeps the orphaned v1/v2 keys), and the persisted
   agency-wide stop-info maps (`stopinfo.v3.<AGENCY>`). The stop-info version
@@ -186,7 +186,7 @@ before inventing a size.
   flip. It was a blind toggle until 2026-07-14, so a watch holding a stale
   ★ flag would unstar the stop the user meant to star. Anything that
   changes the favorites list, or the settings that shape the list, must
-  call `clearRowsCache()`: `rows.v1` embeds the favorites block and every
+  call `clearRowsCache()`: `rows.v2` embeds the favorites block and every
   row’s star flag, and it is served **as final** (no revalidation).
 - Always merge stored settings over defaults (spread pattern) so adding new
   settings fields never breaks old installs.

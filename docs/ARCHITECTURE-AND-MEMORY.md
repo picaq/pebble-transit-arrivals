@@ -67,6 +67,8 @@ and graphics allocations also consume native app RAM. The playbook §B
 records the post-firmware measurements and which earlier tradeoffs were
 relaxed. Re-measure before adjusting any remaining memory bound.
 
+The phone-only stop timetable bundle adds approximately 3.8 MB of generated JavaScript while leaving `mc.xsa` unchanged. The PBW size includes the phone JavaScript and its source map; it must be measured separately from the native watch archive. Watch requests share one bounded queue, including the active request, so one serialized request owns one queue entry and timer.
+
 ### Host-side archive size report
 
 After `pebble build`, run `npm run archive:report` to record the compiled

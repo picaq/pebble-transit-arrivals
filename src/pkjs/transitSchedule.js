@@ -1,6 +1,7 @@
 var data = require("./transitScheduleData");
 var caltrainTrains = require("./transitCaltrainTrains");
 var holidays = require("./holidayCalendar");
+var bundled = require("./transitBundledSchedule");
 var bartData;
 var SCHEDULE_LOOKAHEAD_MS = 135 * 60000;
 var bartLinesByStop = {};
@@ -308,7 +309,12 @@ function getArrivals(agency, code, now, limit) {
 // few calls are found. This avoids widening the agency-wide stop-info scan,
 // which runs for every stop on the list. CT/SM stop at their bundled feed end;
 // recurring commuter schedules have a bounded 30-day holiday/calendar search.
-function getNextScheduledArrivals(agency, code, now, limit, physicalStop) {
+function getNextScheduledArrivals(agency, code, now, limit, physicalStop, onlyLine) {
+  var specialized251 = agency === "SM" && data.samtrans251.stops[String(code)] &&
+    (!onlyLine || onlyLine === "251");
+  if (bundled.supportsAgency(agency) && bundled.hasStop(agency, code) && !specialized251) {
+    return bundled.getArrivals(agency, code, now, limit, onlyLine);
+  }
   if (agency === "BA") ensureBartIndex();
   limit = Math.max(1, Math.min(10, limit || 3));
   var firstDate = new Date(now);
@@ -318,7 +324,9 @@ function getNextScheduledArrivals(agency, code, now, limit, physicalStop) {
     (agency === "SM" ? data.samtrans251.feedEnd :
       (agency === "BA" ? bartEndByStop[String(code)] : null));
   var maxDays = lastKey ? 400 : 30;
-  var out = [];
+  var out = specialized251 && !onlyLine
+    ? bundled.getArrivals(agency, code, now, limit).filter(function (a) { return a.line !== "251"; })
+    : [];
   for (var offset = 0; offset < maxDays; offset++) {
     var date = new Date(firstDate);
     date.setDate(date.getDate() + offset);
@@ -408,11 +416,27 @@ function caltrainArrivalsForDate(code, now, serviceDate) {
   return out;
 }
 
+function destinationKey(arrival) {
+  return String(arrival.dest || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function routeKey(arrival) {
+  return arrival.line + ":" + destinationKey(arrival);
+}
+
+function sameRoute(a, b) {
+  if (a.line !== b.line) return false;
+  var x = destinationKey(a), y = destinationKey(b);
+  return !x || !y || x === y ||
+    (x.length >= 5 && y.indexOf(x) === 0) || (y.length >= 5 && x.indexOf(y) === 0);
+}
+
 function supplementArrivals(arrivals, scheduled, limit, agency) {
   var result = arrivals.slice();
   var counts = {};
   arrivals.forEach(function (arrival) {
-    counts[arrival.line] = (counts[arrival.line] || 0) + 1;
+    var key = routeKey(arrival);
+    counts[key] = (counts[key] || 0) + 1;
   });
   var hasLive = arrivals.some(function (arrival) { return !arrival.s; });
   var matched = {};
@@ -423,7 +447,7 @@ function supplementArrivals(arrivals, scheduled, limit, agency) {
       if (matched[i]) return;
       if (arrival.t && candidate.t) {
         if (arrival.t !== candidate.t) return;
-      } else if (arrival.line !== candidate.line) return;
+      } else if (!sameRoute(arrival, candidate)) return;
       var diff = Math.abs((arrival.scheduledWhen || arrival.q || arrival.when) - candidate.when);
       if (diff < bestDiff) { best = i; bestDiff = diff; }
     });
@@ -432,9 +456,10 @@ function supplementArrivals(arrivals, scheduled, limit, agency) {
   });
   for (var i = 0; i < scheduled.length && result.length < limit; i++) {
     var candidate = scheduled[i];
-    if (matched[i] || (agency !== "CT" && hasLive && (counts[candidate.line] || 0) >= 3)) continue;
+    var key = routeKey(candidate);
+    if (matched[i] || (agency !== "CT" && hasLive && (counts[key] || 0) >= 3)) continue;
     result.push(candidate);
-    counts[candidate.line] = (counts[candidate.line] || 0) + 1;
+    counts[key] = (counts[key] || 0) + 1;
   }
   result.sort(function (a, b) { return a.when - b.when; });
   return result;
@@ -452,7 +477,8 @@ function hasScheduleFallback(agency, code) {
     return !!bartLinesByStop[String(code)];
   }
   if (agency === "CT") return !!data.ct[String(code)];
-  if (agency === "SM") return !!data.samtrans251.stops[String(code)];
+  if (bundled.supportsAgency(agency)) return bundled.hasStop(agency, code) ||
+    (agency === "SM" && !!data.samtrans251.stops[String(code)]);
   var route = data.commute[agency];
   if (!route) return false;
   var codes = commuteStopGroup(agency, code);
@@ -462,7 +488,7 @@ function hasScheduleFallback(agency, code) {
 }
 
 function getKnownLines(agency, code) {
-  var lines = [];
+  var lines = bundled.knownLines(agency, code);
   if (agency === "BA") {
     ensureBartIndex();
     return (bartLinesByStop[String(code)] || []).slice();
@@ -472,7 +498,7 @@ function getKnownLines(agency, code) {
       if (pattern[0] && lines.indexOf(pattern[0]) < 0) lines.push(pattern[0]);
     });
   } else if (agency === "SM") {
-    if (data.samtrans251.stops[String(code)]) lines.push("251");
+    if (data.samtrans251.stops[String(code)] && lines.indexOf("251") < 0) lines.push("251");
   } else {
     var route = data.commute[agency];
     if (route) {
@@ -566,5 +592,6 @@ module.exports = {
   commuteDisplayStops: commuteDisplayStops,
   commuteStopGroup: commuteStopGroup,
   commuteStopInfo: commuteStopInfo,
+  hasBundledSchedule: bundled.supportsAgency,
   getKnownLines: getKnownLines
 };
