@@ -658,6 +658,20 @@ have different symbol and MAPS sizes despite a smaller overall byte count.
 Keep an exact known-good package and measure all memory pools after the
 first successful render and under load before claiming recovery.
 
+For host-side comparisons, run `npm run archive:report` after a build. It
+reports the `mc.xsa` byte count and checksum alongside the 39,000 B
+aspirational target and 40,175 B hardware-tested reference. `npm run
+archive:preserve` snapshots that archive, the current PBW, and a JSON report
+under ignored `.archive-history/`, which survives `pebble clean`; do this before rebuilding a package
+you may need for an A/B install. `npm run archive:budget` is an explicit
+opt-in check against 40,175 B. The regular build remains unblocked, and none
+of these archive comparisons replaces launch and on-watch pool measurements:
+the resource package can be much larger than `mc.xsa`, and equal archive
+sizes can have different symbol and MAPS payloads.
+The report prints the XSA `SYMB`/`MAPS` section sizes and encoded symbol
+count. `npm run build:archive-budget` preserves the previous artifacts,
+builds, preserves the candidate, then enforces the 40,175 B reference.
+
 The refactor moves destination selection and styling masks to the phone,
 reusing the journey response and withholding GPS requests until destination
 confirmation. The watch retains only the small displayed page and pre-split
@@ -822,6 +836,10 @@ Since watch `console.log` is invisible:
   logs` in the background *before* `pebble install` so you catch launch.
   Column-by-column key for the `instruments:` line, plus known-healthy
   reference numbers: `docs/ARCHITECTURE-AND-MEMORY.md`.
+  For a saved capture, `npm run memory:summary -- watch.log` reports observed
+  minimum free native/chunk/slot/stack bytes, maximum sampled use, and line
+  numbers for known startup/runtime failure markers. It does not reconstruct
+  the failing allocation peak or certify a build as safe.
 - **localStorage crash markers (find the crash site).** Write a phase
   marker (`localStorage.setItem("diag", "resp 14 stops")`) before each
   step of the suspect path; after the crash, install a tiny reader build

@@ -6,6 +6,13 @@
     "pebble-app"
   ],
   "private": true,
+  "scripts": {
+    "archive:report": "python3 scripts/archive-memory-report.py",
+    "archive:preserve": "python3 scripts/archive-memory-report.py --preserve",
+    "archive:budget": "python3 scripts/archive-memory-report.py --max-bytes 40175",
+    "build:archive-budget": "python3 scripts/build-with-archive-budget.py",
+    "memory:summary": "python3 scripts/watch-memory-summary.py"
+  },
   "dependencies": {
     "@rebble/clay": "^1.0.10"
   },
