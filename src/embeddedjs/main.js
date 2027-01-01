@@ -1732,7 +1732,8 @@ function toggleJourney() {
   stopRefreshTimer();
   if (!req.track && state.mapData) req.pattern = state.mapData.pattern;
   req.track = req.track ? 0 : 1;
-  if (!req.track) clearRecord("trip.v1");
+  if (req.track) req.session = Date.now();
+  else clearRecord("trip.v1");
   req.geo = 0;
   req.pick = -req.track;
   req.d = req.alert = undefined;
@@ -1804,6 +1805,7 @@ function mapButton(type) {
       req.pick = req.alert = 0;
       if (!req.track) {
         req.track = 1;
+        req.session = Date.now();
         req.lastGps = undefined;
         state.refreshTimer = Timer.repeat(refreshJourney, 30000);
       }

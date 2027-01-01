@@ -280,7 +280,7 @@ function getJourney(req, fix, now) {
   var finalWhen = stops[stops.length - 1].when;
   var destinationIndex = req.d === undefined ? -1 : Number(req.d);
   var tripIdentity = ["CT", trainNo, originCode, Math.round(anchor), destinationIndex].join(":");
-  if (now > finalWhen + MAX_TRIP_AGE && !completion.arrivalTime(tripIdentity, now)) {
+  if (now > finalWhen + MAX_TRIP_AGE && !completion.arrivalTime(req, tripIdentity, now)) {
     throw new Error("Caltrain trip " + trainNo + " has already ended");
   }
 
