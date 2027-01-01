@@ -295,6 +295,10 @@ list. During tracking, hold Down to change the destination. Both views show a
 destination ETA based on live predictions, GPS progress and the timetable. Back from geography returns
 to the list. The pointy geographic arrow follows the GPS projection and the direction of the selected route
 when available and uses the next stopping point as a forecast otherwise.
+The picker starts at the upcoming station, advances to the following station
+when GPS confirms the vehicle is at the current station, and limits choices to
+the current progress. Before boarding it starts at the first station after the
+origin.
 BART tracking uses the regional artwork and selects an overlapping journey
 page when needed to show the previous, current and next stations, where they
 exist. Other lines remain dimmed while the selected line stays bright.
@@ -319,6 +323,9 @@ runs have shape matches. A call index separates repeated Hillsdale visits,
 the two same-minute Mariners’ Island calls, and short FCC trips. A return
 to the origin requires evidence of departure. The current run and measured
 delay stay on the phone. The watch carries the last confirmed call index.
+While tracking, the picker defaults to the upcoming call; when the vehicle is
+at a call it defaults to the following call. Before boarding it starts after
+the selected boarding call, and earlier calls are outside the selectable range.
 
 Use phone positions up to 60 seconds old with accuracy of 80 m or better.
 The marker follows the actual position. Direction comes from course while
@@ -361,8 +368,12 @@ fix the last selection stays in place and the footer says “Waiting for GPS”.
 On the untracked route diagram, hold Down to choose a destination before
 GPS starts. Earlier calls remain visible as context, but the phone accepts
 destinations only at or after current route progress. With usable GPS, the
-picker starts at the first call ahead of the signed route position. Without
-GPS, it starts after the last confirmed call, capped at the terminus. Press
+picker starts at the upcoming call at the signed route position, or the call
+after it when the vehicle is at that stop. Without GPS, it uses the upcoming
+call rather than advancing past it, capped at the terminus. Bus state keeps
+the last confirmed stop separate from a stop the vehicle is approaching, so
+losing GPS does not skip that upcoming call. Before boarding, the picker
+starts after the boarding stop. Press
 Select to confirm and begin tracking. During tracking, hold Down to change
 the destination. Select switches views. The footer counts remaining stops.
 The approach pulse needs

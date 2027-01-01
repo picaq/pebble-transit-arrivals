@@ -223,7 +223,7 @@ function uniqueCalls(out) {
 }
 
 function commuteArrivals(agency, code, now, limit) {
-  var times = getServiceTimes(agency, code, now);
+  var times = upcomingServiceTimes(getServiceTimes, agency, code, now);
   var out = [];
   for (var i = 0; i < times.length && out.length < limit; i++) {
     if (times[i].when >= now - 60000) out.push(times[i]);
@@ -232,7 +232,7 @@ function commuteArrivals(agency, code, now, limit) {
 }
 
 function getStopArrivals(agency, code, now, limit) {
-  var times = uniqueCalls(getStopServiceTimes(agency, code, now));
+  var times = upcomingServiceTimes(getStopServiceTimes, agency, code, now);
   var out = [];
   for (var i = 0; i < times.length && out.length < limit; i++) {
     if (times[i].when >= now - 60000) out.push(times[i]);
@@ -240,12 +240,26 @@ function getStopArrivals(agency, code, now, limit) {
   return out;
 }
 
+function upcomingServiceTimes(load, agency, code, now) {
+  var yesterday = new Date(now), tomorrow = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  var times = load(agency, code, yesterday.getTime()).concat(load(agency, code, now));
+  times = times.concat(load(agency, code, tomorrow.getTime()).filter(function (call) {
+    return call.when <= now + SCHEDULE_LOOKAHEAD_MS;
+  }));
+  times.sort(function (a, b) {
+    return a.when - b.when || (a.line < b.line ? -1 : a.line > b.line ? 1 : 0);
+  });
+  return uniqueCalls(times);
+}
+
 function caltrainArrivals(code, now, limit) {
   var stop = data.ct[String(code)];
   if (!stop) return [];
-  var dates = [new Date(now), new Date(now)];
+  var dates = [new Date(now), new Date(now), new Date(now)];
   dates[0].setDate(dates[0].getDate() - 1);
-  dates[1] = new Date(now);
+  dates[2].setDate(dates[2].getDate() + 1);
   var out = [];
   for (var d = 0; d < dates.length; d++) {
     var serviceDate = dates[d];
@@ -259,7 +273,7 @@ function caltrainArrivals(code, now, limit) {
         (day === "weekend" ? pattern[3] : pattern[2]);
       for (var t = 0; t < times.length; t++) {
         var when = eventTime(serviceDate, times[t]);
-        if (when < now - 60000) continue;
+        if (when < now - 60000 || (d === 2 && when > now + SCHEDULE_LOOKAHEAD_MS)) continue;
         var kind = day === "special" ? "special" :
           (day === "weekend" ? "weekend" : "weekday");
         var trainNo = caltrainTrainNumberAtStopTime(code, kind, times[t]);
@@ -280,7 +294,7 @@ function getArrivals(agency, code, now, limit) {
   limit = Math.max(1, Math.min(10, limit || 6));
   if (agency === "CT") return caltrainArrivals(code, now, limit);
   if (agency === "SM") {
-    var sm = samtransServiceTimes(code, now);
+    var sm = upcomingServiceTimes(getServiceTimes, agency, code, now);
     return sm.filter(function (arrival) { return arrival.when >= now - 60000; })
       .slice(0, limit);
   }
@@ -334,6 +348,13 @@ function hasScheduleFallback(agency, code) {
   return route.stops.some(function (stop) {
     return codes.indexOf(String(stop[0])) >= 0;
   });
+}
+
+function hasScheduleCoverage(agency, now) {
+  var feed = agency === "CT" ? data : agency === "SM" ? data.samtrans251 : null;
+  if (!feed) return !!data.commute[agency];
+  return inRange(dateKey(new Date(now)), feed.feedStart, feed.feedEnd) &&
+    inRange(dateKey(new Date(now + SCHEDULE_LOOKAHEAD_MS)), feed.feedStart, feed.feedEnd);
 }
 
 function fallbackStopCodes(agency) {
@@ -390,6 +411,7 @@ module.exports = {
   getStopArrivals: getStopArrivals,
   hasArrivalsWithin: hasArrivalsWithin,
   hasScheduleFallback: hasScheduleFallback,
+  hasScheduleCoverage: hasScheduleCoverage,
   fallbackStopCodes: fallbackStopCodes,
   nearestScheduledTime: nearestScheduledTime,
   scheduleLookaheadMs: SCHEDULE_LOOKAHEAD_MS,

@@ -166,6 +166,11 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
   transitCommute.getFavoriteStatus(favsCommute, lat, lon, settings, maxCheckM, done);
 }
 
+function stopInfoKnown(agency, code, map) {
+  return !!map && (!map.scheduleOnly || !!map[code] ||
+    (schedules.hasScheduleFallback(agency, code) && schedules.hasScheduleCoverage(agency, Date.now())));
+}
+
 function getStopInfo(agency, apiKey, cb) {
   if (COMMUTE_AGENCIES[agency]) {
     return transitCommute.getStopInfo(agency, apiKey, function (err, map) {
@@ -190,5 +195,6 @@ module.exports = {
   findNearbyStops: findNearbyStops,
   getArrivals: getArrivals,
   getFavoriteStatus: getFavoriteStatus,
-  getStopInfo: getStopInfo
+  getStopInfo: getStopInfo,
+  stopInfoKnown: stopInfoKnown
 };

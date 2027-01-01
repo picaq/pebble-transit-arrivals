@@ -353,8 +353,16 @@ function getJourney(req, fix, now) {
     fixReason, live ? delay : 0);
   if (state === "uncertain") footer = "GPS · Progress held";
   if (req.pick && !req.track) selected = 0;
-  if (req.pick === -1) req.pick = Math.min(stops.length, selected + 2);
-  var destination = req.pick ? req.pick - 1 : Number(req.d);
+  var pickMinimum = Math.min(1, stops.length - 1);
+  if (req.pick && req.track) {
+    pickMinimum = Math.max(pickMinimum, selected);
+    var sign = route.direction === "South" ? 1 : -1;
+    while (pickMinimum < stops.length - 1 && (source === "gps"
+      ? (stops[pickMinimum].m - projected.m) * sign <= 0
+      : stops[pickMinimum].when + delay <= now)) pickMinimum++;
+  }
+  if (req.pick === -1) req.pick = pickMinimum + 1;
+  var destination = req.pick ? Math.max(pickMinimum, req.pick - 1) : Number(req.d);
   if (destination >= 0 && destination < stops.length) {
     var target = stops[destination];
     var targetLive = findLiveDelay(target.code, trainNo, target.when, now);
@@ -371,7 +379,7 @@ function getJourney(req, fix, now) {
     if (selected >= destination && source === "gps" && (selected > destination || state === "at" || state === "terminal")) footer = arrivedFooter(target);
   }
   if (req.pick) {
-    destination = Math.max(0, Math.min(stops.length - 1, destination));
+    destination = Math.max(pickMinimum, Math.min(stops.length - 1, destination));
     footer = "Select: " + stops[destination].name;
     pageStart = Math.max(0, destination - 5);
     rows = stops.slice(pageStart, pageStart + PAGE_SIZE).map(function (stop) { return stop.name; });
@@ -682,8 +690,15 @@ function getBartJourney(req, fix, now) {
   }
 
   if (req.pick && !req.track) selected = 0;
-  if (req.pick === -1) req.pick = Math.min(stops.length, selected + 2);
-  var pick = req.pick ? Math.max(0, Math.min(stops.length - 1, Number(req.pick) - 1)) : -1;
+  var pickMinimum = Math.min(1, stops.length - 1);
+  if (req.pick && req.track) {
+    pickMinimum = Math.max(pickMinimum, selected);
+    while (pickMinimum < stops.length - 1 && (gpsState === "gps"
+      ? lengths[pickMinimum] <= along
+      : stops[pickMinimum].when + delay <= now)) pickMinimum++;
+  }
+  if (req.pick === -1) req.pick = pickMinimum + 1;
+  var pick = req.pick ? Math.max(pickMinimum, Math.min(stops.length - 1, Number(req.pick) - 1)) : -1;
   var pageStart = pick >= 0 ? Math.max(0, pick - 5) : Math.max(0, selected - 1);
   if (req.o !== undefined && pick < 0) pageStart = Math.max(0, Math.min(stops.length - 1, Number(req.o) || 0));
   var rows = [];
