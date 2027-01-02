@@ -250,6 +250,7 @@ const NOW_W_OFFSET = render.getTextWidth("No", fontNarrow);
 // any 3-digit (>99) wait, the only two cases that use fontNarrow here.
 const NARROW_Y_SHIFT = 3;
 const ARRIVAL_TEXT_W = render.width - ARRIVAL_TEXT_X - 4;
+const ARRIVAL_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const SCHEDULE_GAP = render.getTextWidth("M", fontLine);
 const SCHEDULE_MIN_W = render.getTextWidth("888", fontNarrow);
 const SCHEDULE_LINE_W = ARRIVAL_TEXT_W - SCHEDULE_GAP - SCHEDULE_MIN_W;
@@ -376,6 +377,7 @@ const state = {
                               // reconstructed from its min at fetch), so the
                               // displayed minute is always round((whenMs-now)/60s):
                               // second-accurate, never drifting a whole minute.
+  arrivalsDayKey: 0,          // local calendar date used by compact future-day labels
   offline: false,            // showing last-known arrivals (a refresh could not
                               // reach the network) — footers/redraw reflect it,
                               // cleared by the next successful fetch
@@ -795,6 +797,10 @@ function draw(fullMap) {
             (narrow ? 1 : 0) + (a.min < 130 && a.min % 10 === 1 ? 2 : 0);
           render.drawText(a.minStr, font, minFg, x, narrow ? y + NARROW_Y_SHIFT : y);
         }
+        if (a.dayStr) {
+          const dayX = ARRIVAL_MIN_EDGE - render.getTextWidth(a.dayStr, fontSub);
+          render.drawText(a.dayStr, fontSub, off ? SUB_GRAY_DIM : GRAY, dayX, y + 23);
+        }
         if (a.t) {
           render.drawText(a.trainText, fontLine,
                           lineColor, ARRIVAL_TEXT_X, y);
@@ -929,12 +935,40 @@ function minuteText(min, when) {
   return min <= 0 ? "Now" : min >= 130 ? clockText(when) : String(min);
 }
 
+function arrivalDayText(when, now) {
+  const date = new Date(when);
+  const today = new Date(now);
+  return date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+    ? "" : ARRIVAL_DAY_NAMES[date.getDay()];
+}
+
+function localDayKey(date) {
+  return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+}
+
+// Update weekday hints only when the local date changes, not on each minute tick.
+function updateArrivalDays(now) {
+  const today = new Date(now);
+  const dayKey = localDayKey(today);
+  if (dayKey === state.arrivalsDayKey) return;
+  state.arrivalsDayKey = dayKey;
+  for (let i = 0; i < state.arrivals.length; i++) {
+    const arrival = state.arrivals[i];
+    const date = new Date(arrival.whenMs);
+    arrival.dayStr = date.getFullYear() === today.getFullYear() &&
+      date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+      ? "" : ARRIVAL_DAY_NAMES[date.getDay()];
+  }
+}
+
 function scheduleText(when, now) {
   return minuteText(Math.round((when - now) / 60000), when);
 }
 
 function prepareArrivals(list) {
   const now = Date.now();
+  state.arrivalsDayKey = localDayKey(new Date(now));
   for (const a of list) {
     // The pinned record (pinned.js) already carries absolute times — it stored
     // whenMs rather than a minute count precisely so it could be reopened at
@@ -942,6 +976,7 @@ function prepareArrivals(list) {
     // collapse every arrival onto the same instant.
     if (a.whenMs === undefined) a.whenMs = state.arrivalsAt + a.min * 60000;
     a.minStr = minuteText(a.min, a.whenMs);
+    a.dayStr = arrivalDayText(a.whenMs, now);
     if (a.q != null) {
       a.scheduleMinStr = scheduleText(a.q, now);
     }
@@ -961,6 +996,7 @@ function prepareArrivals(list) {
 function tickArrivals() {
   if (!state.arrivals.length) return;
   const now = Date.now();
+  updateArrivalDays(now);
   for (let i = state.arrivals.length - 1; i >= 0; i--) {
     const a = state.arrivals[i];
     const ms = a.whenMs - now;
