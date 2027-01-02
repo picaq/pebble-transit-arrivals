@@ -414,6 +414,8 @@ const state = {
                               // rendered exactly as you were already reading it)
   listText: "",               // precomputed stale-list header (saved-list age
                               // or the last refresh error); cleared on success
+  listReturnStop: null,
+  listReturnIndex: -1,
   fixText: "",                // precomputed "Last known location · Nm" LIST
                               // footer when the phone had no live GPS fix;
                               // "" when the fix was live (off the draw path)
@@ -1130,6 +1132,22 @@ function fetchNearby(fresh) {
       // Built here, once per response, so draw() never allocates.
       state.fixText = resp.fix ? FIX_PREFIX + resp.fix + FIX_SUFFIX : "";
       setRowsFromResponse(resp.rows || []);
+      const returnStop = state.listReturnStop;
+      if (returnStop) {
+        let selected = -1;
+        for (let i = 0; i < state.rows.length; i++) {
+          const row = state.rows[i];
+          if (row.a === returnStop.agency && row.c === returnStop.code) {
+            selected = i;
+            break;
+          }
+        }
+        state.sel = selected >= 0 ? selected :
+          Math.max(0, Math.min(state.listReturnIndex, state.rows.length - 1));
+        state.listReturnStop = null;
+        state.listReturnIndex = -1;
+        clampScroll();
+      }
       state.status = state.rows.length ? "" : "No stops nearby";
       draw();
       // Persist for a launch with no phone. DEFERRED by a tick rather than
@@ -1170,8 +1188,10 @@ function fetchNearby(fresh) {
 protocol.onBeforeParse = (raw) => {
   if (state.listRefreshing && raw.indexOf('"type":"rows"') !== -1) {
     state.rows = [];
-    state.sel = 0;
-    state.top = 0;
+    if (!state.listReturnStop) {
+      state.sel = 0;
+      state.top = 0;
+    }
     state.status = "Refreshing…"; // insurance if a draw slips in
   } else if (state.refreshing && raw.indexOf('"type":"arrivals"') !== -1) {
     state.arrivals = [];
@@ -1240,6 +1260,8 @@ function restorePinArrivals(pin, locked) {
 }
 
 function openArrivals(stop) {
+  state.listReturnStop = null;
+  state.listReturnIndex = -1;
   // The list row uses compact phone wire keys; arrivals and pin storage keep
   // the established stop shape, so make only the selected stop object.
   stop = { agency: stop.a, code: stop.c, name: stop.n, fav: !!stop.f };
@@ -1569,6 +1591,8 @@ function moveArrSel(dir) {
 function closeArrivals() {
   const checkRows = state.arrivals.length;
   const preservePages = state.paginated;
+  const returnStop = state.stop;
+  const returnIndex = state.sel;
   if (preservePages && state.stop) {
     let row;
     for (let i = 0; i < state.rows.length; i++) {
@@ -1632,7 +1656,11 @@ function closeArrivals() {
   if (!state.rows.length) restoreSavedRows();
   updateLiveWaits(state.rows, Date.now());
   draw();
-  if (!preservePages && (checkRows || !state.rows.length || state.listText)) fetchNearby(checkRows);
+  if (!preservePages && (checkRows || !state.rows.length || state.listText)) {
+    state.listReturnStop = returnStop;
+    state.listReturnIndex = returnIndex;
+    fetchNearby(checkRows);
+  }
 }
 
 // A pinned-stop boot does not need the cached list until the user leaves the
@@ -2051,6 +2079,8 @@ function fetchAgencies(code, want) {
 }
 
 function openAgencies() {
+  state.listReturnStop = null;
+  state.listReturnIndex = -1;
   state.mode = MODE_AGENCIES;
   state.rows = [];
   state.listRefreshing = false;
@@ -2075,6 +2105,8 @@ function closeAgencies() {
 }
 
 function listUpTap() {
+  state.listReturnStop = null;
+  state.listReturnIndex = -1;
   if (state.sel > 0) {
     state.sel--;
     clampScroll();
@@ -2196,6 +2228,8 @@ new Button({
     }
     if (state.mode === MODE_LIST) {
       if (type === "down") {
+        state.listReturnStop = null;
+        state.listReturnIndex = -1;
         if (state.sel < state.rows.length - 1) {
           state.sel++;
           clampScroll();
