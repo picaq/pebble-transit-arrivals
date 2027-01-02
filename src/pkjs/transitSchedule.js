@@ -555,14 +555,24 @@ function commuteStopInfo(agency, cb, liveForCode) {
   var map = {};
   if (route) {
     commuteDisplayStops(agency).forEach(function (stop) {
+      var groupTimes = [];
+      var groupKnown = true;
       stop.codes.forEach(function (code) {
         var live = liveForCode ? liveForCode(code) : null;
+        if (!live || !live.known) groupKnown = false;
+        if (live && Array.isArray(live.times)) {
+          for (var i = 0; i < live.times.length; i++) groupTimes.push(live.times[i]);
+        }
         map[code] = {
           dirs: [], lines: getKnownLines(agency, code),
           liveTimes: live && Array.isArray(live.times) ? live.times : [],
           liveKnown: !!(live && live.known)
         };
       });
+      // The primary code is the single row shown to the rider. Its availability
+      // represents all physical AM/PM boarding points in that display group.
+      map[stop.code].liveTimes = groupTimes;
+      map[stop.code].liveKnown = groupKnown;
     });
   }
   cb(null, map);
