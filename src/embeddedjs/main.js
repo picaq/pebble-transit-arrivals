@@ -1349,7 +1349,8 @@ function pinRoute() {
   const stop = state.stop;
   if (!stop) return;
   const dest = stop.agency === "CT" ? undefined : state.selDetail;
-  if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0, dest)) {
+  if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0, dest,
+      state.arrivals[state.arrSel])) {
     state.pinMsg = "Pin unchanged";
     draw();
     return;
