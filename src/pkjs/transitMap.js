@@ -90,7 +90,8 @@ function matchingArrival(agency, req, code) {
   var best = null;
   var diff = Infinity;
   (cache ? cache.list : []).forEach(function (arrival) {
-    if (arrival.line !== req.l || (req.dest && arrival.dest !== req.dest)) return;
+    if (arrival.line !== req.l ||
+        (req.dest && arrival.dest !== req.dest && arrival.rawDest !== req.dest)) return;
     var distance = Math.abs(arrival.when - Number(req.at || 0));
     if (distance < diff) { diff = distance; best = arrival; }
   });

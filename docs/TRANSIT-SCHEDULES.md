@@ -8,10 +8,11 @@ only when the two differ by more than two minutes. The schedule minute counts
 down on the watch along with the live estimate. A matched timetable call belongs to the live row, even when the provider and GTFS use different headsign text. Explicit aimed times and verified trip identity take precedence over text matching; an ambiguous call must remain separate. When a live and timetable headsign refer to the same terminal, use the richest verified display name that fits the destination width and UTF-8 byte budget; abbreviate only when necessary. An RTPI record whose
 `schedulePrediction` flag is true is schedule-only for display.
 
-Scheduled arrivals keep the original GTFS headsign as their route identity
-when display cleaning shortens it. The phone sends that full name separately
-from the visible destination so route-map lookup cannot select a different
-pattern from the abbreviation.
+Live and matched scheduled departures share a canonical destination identity
+for route pinning, so a live refresh does not make the selected timetable
+departure disappear. The original GTFS headsign travels separately for
+route-map lookup when it differs from that shared identity. Display cleaning
+is applied only after the shared identity is chosen.
 
 The stop list dims any checked stop without a reliable live prediction due
 within the next 70 minutes. The subtitle shows “no arrivals” followed by the
@@ -40,7 +41,11 @@ supplied by live StopMonitoring until a timetable is bundled for them.
 Each stop stores compact route/headsign time vectors grouped by the GTFS
 service calendar. The phone loads agency data when needed and checks exact
 service dates, including calendar additions and removals and calls beyond
-24:00. It searches forward through the feed's supported dates for upcoming
+24:00. Times are converted from the GTFS service-day basis (local noon minus
+12 elapsed hours), not by adding minutes to civil midnight; this keeps calls
+correct across daylight-saving transitions. Prior service dates are included
+while their latest encoded stop call could still be upcoming, using that same
+conversion for the search bound. It searches forward through the feed's supported dates for upcoming
 arrivals, retaining both boarding and alighting calls so terminal arrivals
 remain visible. The special SamTrans 251 timetable at Hillsdale and Bridgepointe
 retains its existing holiday-calendar handling. The shared shuttle stop counts

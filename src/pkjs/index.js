@@ -848,7 +848,17 @@ function nextLiveTime(info, agency, code, now) {
           (!next || time < next)) next = time;
     }
   }
-  var cached = transit.nextCachedLive(agency, code, now, LIVE_ROW_HORIZON_MS);
+  var snapshot = transit.cachedLiveSnapshot(agency, code, now, LIVE_ROW_HORIZON_MS);
+  // A recent per-stop response is newer evidence than the agency-wide map.
+  // Its earliest live prediction replaces an older map ETA. A complete empty
+  // snapshot clears stale times; a truncated empty snapshot leaves the broader
+  // map as fallback. If the map was refreshed later, it remains authoritative.
+  if (snapshot && info && info.sourceAt) {
+    var recent = snapshot.ts > info.sourceAt && snapshot.fresh;
+    if (recent && (snapshot.next || snapshot.complete)) return snapshot.next;
+    return next;
+  }
+  var cached = snapshot && snapshot.next;
   return cached && (!next || cached < next) ? cached : next;
 }
 
@@ -870,7 +880,8 @@ function liveArrivalTime(info, agency, code, now) {
 function combineInfo(a, b) {
   if (!a) return b;
   if (!b) return a;
-  var out = { dirs: [], lines: [], liveTimes: [], liveKnown: true };
+  var out = { dirs: [], lines: [], liveTimes: [], liveKnown: true,
+    sourceAt: Math.max(a.sourceAt || 0, b.sourceAt || 0) || undefined };
   [a, b].forEach(function (source) {
     if (source.liveKnown === false || !Array.isArray(source.liveTimes)) out.liveKnown = false;
     (source.dirs || []).forEach(function (v) {
@@ -1002,13 +1013,13 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
     var bothShuttles = settings.agencies.indexOf("HCC") >= 0 &&
       settings.agencies.indexOf("FCC") >= 0;
 
-    var assemble = function (favStatus, infoByAgency) {
+    var assemble = function (favStatus, infoByAgency, infoAtByAgency) {
       if (originalFavs !== JSON.stringify(loadFavs()) ||
           JSON.stringify(settings) !== JSON.stringify(loadSettings())) {
         return respond(req.id, { type: "error", message: "Settings changed; refresh stops" });
       }
       var infoFor = function (agency, code) {
-        return transit.stopInfoFor(agency, code, infoByAgency[agency]);
+        return transit.stopInfoFor(agency, code, infoByAgency[agency], infoAtByAgency[agency]);
       };
       var status = {}; // "AGENCY:code" -> {dist, name, hasArr}
       (favStatus || []).forEach(function (f) {
@@ -1210,18 +1221,22 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         }
       });
       var infoByAgency = {};
+      var infoAtByAgency = {};
       var list = Object.keys(agSet);
       var remaining = list.length;
-      if (!remaining) return assemble(favStatus, infoByAgency);
+      if (!remaining) return assemble(favStatus, infoByAgency, infoAtByAgency);
       // Fire all agencies' stop-info calls concurrently. Sequential was the
       // main field latency — N agency-wide StopMonitoring round-trips back to
       // back before any rows could be sent. Each is cached 10 min
       // (transit511.js), so warm agencies return at once and the whole
       // fan-out costs about one round-trip instead of N.
       list.forEach(function (ag) {
-        transit.getStopInfo(ag, settings.apiKey, function (e, map) {
-          if (!e) infoByAgency[ag] = map;
-          if (--remaining === 0) assemble(favStatus, infoByAgency);
+        transit.getStopInfo(ag, settings.apiKey, function (e, map, sourceAt) {
+          if (!e) {
+            infoByAgency[ag] = map;
+            infoAtByAgency[ag] = sourceAt;
+          }
+          if (--remaining === 0) assemble(favStatus, infoByAgency, infoAtByAgency);
         });
       });
     };
@@ -1280,12 +1295,13 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
         if (s.displayAgency === "GCC") agSet.FCC = 1;
       });
       var infoByAgency = {};
+      var infoAtByAgency = {};
       var list = Object.keys(agSet);
       var remaining = list.length;
 
       var finish = function () {
         var infoFor = function (a, c) {
-          return transit.stopInfoFor(a, c, infoByAgency[a]);
+          return transit.stopInfoFor(a, c, infoByAgency[a], infoAtByAgency[a]);
         };
         var rows = [];
         stops.forEach(function (s) {
@@ -1328,8 +1344,11 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
 
       if (!remaining) return finish();
       list.forEach(function (ag) {
-        transit.getStopInfo(ag, settings.apiKey, function (e, map) {
-          if (!e) infoByAgency[ag] = map;
+        transit.getStopInfo(ag, settings.apiKey, function (e, map, sourceAt) {
+          if (!e) {
+            infoByAgency[ag] = map;
+            infoAtByAgency[ag] = sourceAt;
+          }
           if (--remaining === 0) finish();
         });
       });

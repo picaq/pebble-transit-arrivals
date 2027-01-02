@@ -184,17 +184,29 @@ function nextCachedLive(agency, code, now, horizon) {
   return transit511.nextCachedLive(agency, code, now, horizon);
 }
 
-function stopInfoFor(agency, code, map) {
+function cachedLiveSnapshot(agency, code, now, horizon) {
+  return transit511.cachedLiveSnapshot(agency, code, now, horizon);
+}
+
+function stopInfoFor(agency, code, map, sourceAt) {
   var info = map && map[code];
-  if (!schedules.hasBundledSchedule(agency)) return info;
-  var known = schedules.getKnownLines(agency, code);
-  if (!known.length) return info;
+  var known = schedules.hasBundledSchedule(agency)
+    ? schedules.getKnownLines(agency, code) : [];
+  if (!known.length) {
+    if (!sourceAt) return info;
+    if (!info) return { dirs: [], lines: [], liveTimes: [], sourceAt: sourceAt };
+    var copy = {};
+    for (var key in info) copy[key] = info[key];
+    copy.sourceAt = sourceAt;
+    return copy;
+  }
   var lines = info ? info.lines.slice() : [];
   known.forEach(function (line) {
     line = transit511.lineToken(agency, line);
     if (line && lines.indexOf(line) < 0) lines.push(line);
   });
-  return { dirs: info ? info.dirs : [], lines: lines, liveTimes: info ? info.liveTimes : [] };
+  return { dirs: info ? info.dirs : [], lines: lines, liveTimes: info ? info.liveTimes : [],
+    sourceAt: sourceAt };
 }
 
 function getStopInfo(agency, apiKey, cb) {
@@ -209,13 +221,13 @@ function getStopInfo(agency, apiKey, cb) {
         map[HILLSDALE_CODE].lines.push("251");
       }
       if (!apiKey) return cb(null, map);
-      transit511.getStopInfo("SM", apiKey, function (busErr, busMap) {
+      transit511.getStopInfo("SM", apiKey, function (busErr, busMap, sourceAt) {
         var bus = !busErr && busMap && busMap["341949"];
         if (bus) {
           var entry = map[HILLSDALE_CODE];
           entry.liveTimes = (entry.liveTimes || []).concat(bus.live251 || []);
         }
-        cb(null, map);
+        cb(null, map, sourceAt);
       });
     });
   }
@@ -229,5 +241,6 @@ module.exports = {
   getStopInfo: getStopInfo,
   stopInfoFor: stopInfoFor,
   stopInfoKnown: stopInfoKnown,
-  nextCachedLive: nextCachedLive
+  nextCachedLive: nextCachedLive,
+  cachedLiveSnapshot: cachedLiveSnapshot
 };

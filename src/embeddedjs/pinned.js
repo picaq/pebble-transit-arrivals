@@ -42,7 +42,8 @@ export function writeRecord(key, value) {
 // reason the wire format uses them: this string is parsed on a 32 KB arena.
 //   { s: [agency, code, name, fav], t: fetchedAtMs, l: pinnedLine|0, d?: destination,
 //     a: [[line, displayDest, whenMs, colorCode, trainNumber, scheduledWhenMs,
-//          scheduleOnly, scheduledClock, selectedRoute], …], x?: fullDest }
+//          scheduleOnly, scheduledClock, selectedRoute], …], x?: route identity,
+//     r?: full GTFS headsign for route-map lookup }
 export function savePin(stop, arrivals, arrivalsAt, line, dest, selected) {
   const a = [];
   let selectedRouteSaved = false;
@@ -71,7 +72,8 @@ export function savePin(stop, arrivals, arrivalsAt, line, dest, selected) {
   }
   const canonicalDest = dest && selected && selected.x ? selected.x : undefined;
   return writeRecord(KEY, { s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
-    t: arrivalsAt, l: line || 0, d: dest || undefined, x: canonicalDest, a: a });
+    t: arrivalsAt, l: line || 0, d: dest || undefined, x: canonicalDest,
+    r: selected && selected.r || undefined, a: a });
 }
 
 // Returns { stop, arrivals, arrivalsAt, line, dest } shaped exactly as main.js's
@@ -92,6 +94,7 @@ export function loadPin() {
     if (x[8]) a.u = x[8];
     if (x[9]) a.p = 1;
     if (x[9] && p.x) a.x = p.x;
+    if (x[9] && p.r) a.r = p.r;
     arrivals.push(a);
   }
   return {

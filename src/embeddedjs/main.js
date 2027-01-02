@@ -1844,7 +1844,7 @@ function openMap() {
     if (arrival) {
       req.c = state.stop.code;
       req.l = arrival.line;
-      req.dest = arrival.x || state.selCanonicalDetail || arrival.dest;
+      req.dest = arrival.r || arrival.x || state.selCanonicalDetail || arrival.dest;
       req.t = arrival.t;
       req.v = arrival.v;
       req.at = arrival.whenMs;
@@ -1857,6 +1857,9 @@ function openMap() {
   }
   state.mapParent = parent;
   state.mode = MODE_MAP;
+  // The map screen releases the retained list. Clear this marker so Back
+  // reloads page zero instead of treating an empty array as retained pages.
+  state.paginated = false;
   state.rows = [];
   state.arrivals = [];
   state.agencyRows = [];

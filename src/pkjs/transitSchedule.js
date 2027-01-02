@@ -551,6 +551,10 @@ function annotateScheduleMatches(arrivals, scheduled) {
     var scheduledKey = destinationKey(scheduled[i]);
     var canonical = canonicalDestination(arrival, scheduled[i]);
     if (canonical) {
+      // Keep both departures on the same pin identity while retaining the
+      // original GTFS headsign for the phone's route-map lookup.
+      var mapDest = scheduled[i].rawDest || scheduled[i].dest;
+      if (mapDest && mapDest !== canonical) arrival.rawDest = mapDest;
       arrival.dest = canonical;
       scheduled[i].dest = canonical;
       for (var j = 0; j < scheduled.length; j++) {
@@ -567,6 +571,7 @@ function annotateScheduleMatches(arrivals, scheduled) {
             matchingDirection(arrival, arrivals[k]) &&
             (relatedLiveKey === liveKey || relatedLiveKey === scheduledKey)) {
           arrivals[k].dest = canonical;
+          if (mapDest && mapDest !== canonical) arrivals[k].rawDest = mapDest;
         }
       }
     }

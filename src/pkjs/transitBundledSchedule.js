@@ -48,14 +48,11 @@ function active(calendar, date) {
   return (calendar[0] & (1 << day)) !== 0;
 }
 
-function midnight(date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
-}
-
 function eventTime(serviceDate, minute) {
-  var date = midnight(serviceDate);
-  date.setMinutes(minute);
-  return date.getTime();
+  // GTFS service times are elapsed from local noon minus 12 elapsed hours.
+  // Civil midnight + setMinutes drifts by an hour across DST transitions.
+  var noon = new Date(serviceDate.getFullYear(), serviceDate.getMonth(), serviceDate.getDate(), 12);
+  return noon.getTime() - 12 * 60 * 60 * 1000 + minute * 60 * 1000;
 }
 
 function sortAndTrim(out, limit) {
@@ -97,10 +94,15 @@ function scheduleFor(agency, stopCode, now, limit, line, headsign) {
   limit = Math.max(1, Math.min(10, limit || 6));
   var start = new Date(now);
   start.setHours(0, 0, 0, 0);
-  var currentDate = new Date(now);
-  var nowMinute = currentDate.getHours() * 60 + currentDate.getMinutes();
-  var daysBack = Math.max(1, Math.floor((stopRecord[0] - nowMinute + 1) / 1440));
-  start.setDate(start.getDate() - daysBack); // include prior service-day trips >24:00 (or >48:00)
+  // Include prior service dates only while their latest encoded call could
+  // still be upcoming. Use the same service-time conversion so the bound
+  // remains correct on spring-forward and fall-back dates.
+  for (var back = 0; back < 400; back++) {
+    var previous = new Date(start);
+    previous.setDate(previous.getDate() - 1);
+    if (eventTime(previous, stopRecord[0]) < now - 60000) break;
+    start = previous;
+  }
   var stopDate = new Date(data.end.slice(0, 4), Number(data.end.slice(4, 6)) - 1,
     Number(data.end.slice(6, 8)));
   var out = [];
@@ -140,7 +142,7 @@ function scheduleFor(agency, stopCode, now, limit, line, headsign) {
     sortAndTrim(out, limit);
     var nextServiceDate = new Date(serviceDate);
     nextServiceDate.setDate(nextServiceDate.getDate() + 1);
-    if (out.length >= limit && out[limit - 1].when < nextServiceDate.getTime()) break;
+    if (out.length >= limit && out[limit - 1].when < eventTime(nextServiceDate, 0)) break;
     serviceDate = nextServiceDate;
   }
   return out;
