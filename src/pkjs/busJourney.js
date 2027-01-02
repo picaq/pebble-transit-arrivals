@@ -80,14 +80,21 @@ function start(req, key, now) {
   route.calls = orderedStopGeometry(route, segments) || stops.map(function (stop, index) {
     return project(route, stop, segments[index]).along;
   });
-  if (req.lastGps >= origin && req.lastGps < codes.length) {
-    route.confirmed = req.lastGps;
-    route.selected = req.lastGps;
+  var lastGps = Number(req.lastGps);
+  if (isFinite(lastGps) && Math.floor(lastGps) === lastGps && lastGps >= origin && lastGps < codes.length) {
+    route.confirmed = lastGps;
+    route.selected = lastGps;
   }
-  var lastGpsAt = Number(req.lastGpsAt);
-  if (route.confirmed === req.lastGps && isFinite(lastGpsAt) && lastGpsAt > 0 &&
-      lastGpsAt <= now + 30000 && now - lastGpsAt <= 6 * 60 * 60000) route.ts = lastGpsAt;
   route.along = route.calls[route.confirmed];
+  var lastGpsAt = Number(req.lastGpsAt), lastGpsAlong = Number(req.lastGpsAlong);
+  if (route.confirmed === lastGps && isFinite(lastGpsAt) && lastGpsAt > 0 &&
+      lastGpsAt <= now + 30000 && now - lastGpsAt <= 6 * 60 * 60000 &&
+      isFinite(lastGpsAlong) && lastGpsAlong >= route.calls[route.confirmed] - 150 &&
+      lastGpsAlong <= route.calls[route.calls.length - 1] + 150) {
+    route.ts = lastGpsAt;
+    route.along = Math.max(route.along, Math.min(lastGpsAlong, route.calls[route.calls.length - 1]));
+    route.samples = [{ ts: lastGpsAt, along: route.along }];
+  }
   return route;
 }
 
@@ -247,7 +254,10 @@ function frame(req, fix, now) {
     response.footer = footer.slice(0, 25);
     response.tracking = 1;
     response.lastGps = route.confirmed;
-    if (route.ts) response.lastGpsAt = route.ts;
+    if (route.ts !== undefined) {
+      response.lastGpsAt = route.ts;
+      response.lastGpsAlong = route.along;
+    }
     if (alert > (req.alert || 0)) response.alert = alert;
     if (completionState.done) response.done = 1;
     return response;

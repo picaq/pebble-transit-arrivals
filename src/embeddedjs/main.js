@@ -1625,6 +1625,7 @@ function fetchMap(offset, targetTop) {
     if (!resp.next && resp.tracking && resp.lastGps !== undefined) {
       req.lastGps = resp.lastGps;
       if (resp.lastGpsAt) req.lastGpsAt = resp.lastGpsAt;
+      if (resp.lastGpsAlong !== undefined) req.lastGpsAlong = resp.lastGpsAlong;
     }
     if (resp.tile) {
       const bytes = Uint8Array.fromBase64(resp.plane);
@@ -1741,7 +1742,7 @@ function toggleJourney() {
   req.pick = -req.track;
   req.d = req.alert = undefined;
   req.o = undefined;
-  req.lastGps = undefined;
+  req.lastGps = req.lastGpsAt = req.lastGpsAlong = undefined;
   releaseMap(true);
   fetchMap();
   if (req.track) state.refreshTimer = Timer.repeat(refreshJourney, 30000);
@@ -1809,7 +1810,7 @@ function mapButton(type) {
       if (!req.track) {
         req.track = 1;
         req.session = Date.now();
-        req.lastGps = undefined;
+        req.lastGps = req.lastGpsAt = req.lastGpsAlong = undefined;
         state.refreshTimer = Timer.repeat(refreshJourney, 30000);
       }
       releaseMap(false);
