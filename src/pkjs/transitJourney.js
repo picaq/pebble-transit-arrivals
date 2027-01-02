@@ -285,19 +285,11 @@ function getJourney(req, fix, now) {
   var finalWhen = stops[stops.length - 1].when;
   var destinationIndex = req.d === undefined ? -1 : Number(req.d);
   var tripIdentity = ["CT", trainNo, originCode, Math.round(anchor), destinationIndex].join(":");
-  var projected = projectFix(fix, now);
-  var resumedAtDestination = false;
-  if (req.track && destinationIndex >= 0 && destinationIndex < stops.length &&
-      Math.floor(destinationIndex) === destinationIndex && projected.ok) {
-    var resumedGps = directionIndex(stops, projected.m, route.direction);
-    resumedAtDestination = confirmedDestinationArrival("gps", resumedGps.index,
-      destinationIndex, resumedGps.at);
-  }
   var sessionStarted = numberTime(req.session);
   var establishedSession = req.track && isFinite(sessionStarted) &&
     sessionStarted <= finalWhen + MAX_TRIP_AGE;
   if (now > finalWhen + MAX_TRIP_AGE && !establishedSession &&
-      !completion.arrivalTime(req, tripIdentity, now) && !resumedAtDestination) {
+      !completion.arrivalTime(req, tripIdentity, now)) {
     throw new Error("Caltrain trip " + trainNo + " has already ended");
   }
 
@@ -309,6 +301,7 @@ function getJourney(req, fix, now) {
   }
   var delay = live ? live.delay : 0;
   var scheduled = scheduleIndex(stops, now, delay);
+  var projected = projectFix(fix, now);
   var selected = scheduled.index;
   var source = live ? "live" : "schedule";
   var state = scheduled.terminal && stops.length > 1 ? "terminal-forecast" :
