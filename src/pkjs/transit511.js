@@ -1214,10 +1214,6 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
     var entry = { ts: now, lim: limit, list: list };
     fullArrivalsCache[cacheKey] = entry;
     if (list.length || !cached) saveArrivalsDisk(cacheKey, entry);
-    if (!list.length && hasSchedule) {
-      var scheduled = schedule.getArrivals(agency, stopCode, now, limit);
-      if (scheduled.length) return cb(null, serveArrivals(scheduled), now);
-    }
     cb(null, withSchedule(list, now), now);
   }, hasSchedule ? 8000 : undefined);
 }

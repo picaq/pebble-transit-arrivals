@@ -57,6 +57,11 @@ function eventTime(serviceDate, minute) {
   return date.getTime();
 }
 
+function bartServiceTime(serviceDate, seconds) {
+  var noon = new Date(serviceDate.getFullYear(), serviceDate.getMonth(), serviceDate.getDate(), 12);
+  return noon.getTime() - 12 * 60 * 60 * 1000 + seconds * 1000;
+}
+
 function inRange(key, start, end) {
   return key >= start && key <= end;
 }
@@ -358,14 +363,14 @@ function bartArrivalsForDate(code, now, serviceDate) {
     var pattern = bartData.patterns[trip[3]];
     if (!route || !pattern || route[1] !== String(code).slice(-1)) continue;
     var stopIndex = pattern.indexOf(String(code).slice(0, -2));
-    if (stopIndex < 0) continue;
+    if (stopIndex < 0 || stopIndex === pattern.length - 1) continue;
     var service = bartData.services[trip[2]];
     var exception = service[3][key];
     var runs = exception !== undefined ? exception === 1 :
       key >= service[1] && key <= service[2] &&
       !!(service[0] & (1 << ((serviceDate.getDay() + 6) % 7)));
     if (!runs) continue;
-    var when = midnight(serviceDate).getTime() + trip[4][stopIndex] * 1000;
+    var when = bartServiceTime(serviceDate, trip[4][stopIndex]);
     if (when < now - 60000) continue;
     var terminal = bartData.stations[pattern[pattern.length - 1]];
     var arrival = {
@@ -419,6 +424,23 @@ function supplementArrivals(arrivals, scheduled, limit, agency) {
   arrivals.forEach(function (arrival) {
     var best = -1;
     var bestDiff = Infinity;
+    // BART trip IDs recur on later service dates, so pair by ID only inside a
+    // bounded window. This still folds a delayed live train into its schedule
+    // even after the five-minute headsign/time fallback would miss it.
+    if (arrival.v) {
+      scheduled.forEach(function (candidate, i) {
+        if (matched[i] || !candidate.v || String(arrival.v) !== String(candidate.v)) return;
+        var tripDiff = Math.abs(candidate.when - arrival.when);
+        if (tripDiff <= 6 * 60 * 60000 && tripDiff < bestDiff) {
+          best = i;
+          bestDiff = tripDiff;
+        }
+      });
+      if (best >= 0) {
+        matched[best] = true;
+        return;
+      }
+    }
     scheduled.forEach(function (candidate, i) {
       if (matched[i]) return;
       if (arrival.t && candidate.t) {
@@ -533,12 +555,24 @@ function commuteStopInfo(agency, cb, liveForCode) {
   var map = {};
   if (route) {
     commuteDisplayStops(agency).forEach(function (stop) {
+      var groupTimes = [];
+      var groupKnown = true;
       stop.codes.forEach(function (code) {
+        var live = liveForCode ? liveForCode(code) : null;
+        if (!live || !live.known) groupKnown = false;
+        if (live && Array.isArray(live.times)) {
+          for (var i = 0; i < live.times.length; i++) groupTimes.push(live.times[i]);
+        }
         map[code] = {
           dirs: [], lines: getKnownLines(agency, code),
-          liveTimes: liveForCode ? liveForCode(code) : []
+          liveTimes: live && Array.isArray(live.times) ? live.times : [],
+          liveKnown: !!(live && live.known)
         };
       });
+      // The primary code is the single row shown to the rider. Its availability
+      // represents all physical AM/PM boarding points in that display group.
+      map[stop.code].liveTimes = groupTimes;
+      map[stop.code].liveKnown = groupKnown;
     });
   }
   cb(null, map);
@@ -558,6 +592,7 @@ module.exports = {
   fallbackStopCodes: fallbackStopCodes,
   nearestScheduledTime: nearestScheduledTime,
   scheduleLookaheadMs: SCHEDULE_LOOKAHEAD_MS,
+  bartServiceTime: bartServiceTime,
   caltrainTrainNumber: caltrainTrainNumber,
   caltrainTrainNumberAtTime: caltrainTrainNumberAtTime,
   caltrainScheduledTime: caltrainScheduledTime,
