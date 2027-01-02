@@ -647,6 +647,11 @@ function buildStopInfoMap(agency, data, alias) {
     if (e.liveTimes && isFinite(liveMs) && e.liveTimes.indexOf(liveMs) < 0) {
       e.liveTimes.push(liveMs);
     }
+    if (agency === "SF" && ref === "13161" && line === "5" && isFinite(liveMs)) {
+      var lineLive = e.lineLiveTimes || (e.lineLiveTimes = {});
+      var times = lineLive[line] || (lineLive[line] = []);
+      if (times.indexOf(liveMs) < 0) times.push(liveMs);
+    }
     if (agency === "SM" && code === "341949" && line === "251" && isFinite(liveMs)) {
       var live251 = e.live251 || (e.live251 = []);
       if (live251.indexOf(liveMs) < 0) live251.push(liveMs);

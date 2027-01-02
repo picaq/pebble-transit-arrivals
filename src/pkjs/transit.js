@@ -205,8 +205,34 @@ function stopInfoFor(agency, code, map, sourceAt) {
     line = transit511.lineToken(agency, line);
     if (line && lines.indexOf(line) < 0) lines.push(line);
   });
-  return { dirs: info ? info.dirs : [], lines: lines, liveTimes: info ? info.liveTimes : [],
-    sourceAt: sourceAt };
+  var result = { dirs: info ? info.dirs : [], lines: lines,
+    liveTimes: info ? info.liveTimes : [], sourceAt: sourceAt };
+  if (info && info.lineLiveTimes) result.lineLiveTimes = info.lineLiveTimes;
+  return result;
+}
+
+function hasLineArrivalForStopList(agency, code, line, info, now, liveHorizonMs) {
+  now = now === undefined ? Date.now() : now;
+  liveHorizonMs = liveHorizonMs === undefined ? 0 : liveHorizonMs;
+  var times = info && info.lineLiveTimes && info.lineLiveTimes[line];
+  if (times) {
+    for (var i = 0; i < times.length; i++) {
+      if (times[i] >= now - 60000 && times[i] <= now + liveHorizonMs) return true;
+    }
+  }
+  var cached = transit511.cachedArrivals(agency, code);
+  var list = cached && cached.list;
+  for (var j = 0; list && j < list.length; j++) {
+    var arrival = list[j];
+    if (arrival.line === line && !arrival.s && arrival.when >= now - 60000 &&
+        arrival.when <= now + liveHorizonMs) return true;
+  }
+  var arrivals = schedules.getNextScheduledArrivals(agency, code, now, 10, false, line);
+  for (var i = 0; i < arrivals.length; i++) {
+    if (arrivals[i].line === line && arrivals[i].when >= now - 60000 &&
+        arrivals[i].when <= now + schedules.scheduleLookaheadMs) return true;
+  }
+  return false;
 }
 
 function getStopInfo(agency, apiKey, cb) {
@@ -240,6 +266,7 @@ module.exports = {
   getFavoriteStatus: getFavoriteStatus,
   getStopInfo: getStopInfo,
   stopInfoFor: stopInfoFor,
+  hasLineArrivalForStopList: hasLineArrivalForStopList,
   stopInfoKnown: stopInfoKnown,
   nextCachedLive: nextCachedLive,
   cachedLiveSnapshot: cachedLiveSnapshot

@@ -1020,7 +1020,20 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
         return respond(req.id, { type: "error", message: "Settings changed; refresh stops" });
       }
       var infoFor = function (agency, code) {
-        return transit.stopInfoFor(agency, code, infoByAgency[agency], infoAtByAgency[agency]);
+        var info = transit.stopInfoFor(agency, code, infoByAgency[agency], infoAtByAgency[agency]);
+        if (agency !== "SF" || String(code) !== "13161" || !info ||
+            !info.lines || info.lines.indexOf("5") < 0) return info;
+
+        var now = Date.now();
+        var hour = new Date(now).getHours();
+        var owlActive = hour >= 0 && hour < 5;
+        if (owlActive && transit.hasLineArrivalForStopList(
+            agency, code, "5", info, now, LIVE_ROW_HORIZON_MS)) return info;
+
+        var filtered = {};
+        for (var key in info) filtered[key] = info[key];
+        filtered.lines = info.lines.filter(function (line) { return line !== "5"; });
+        return filtered;
       };
       var status = {}; // "AGENCY:code" -> {dist, name, hasArr}
       (favStatus || []).forEach(function (f) {
