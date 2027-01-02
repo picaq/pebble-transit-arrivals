@@ -1819,7 +1819,9 @@ function fetchMap(offset, targetTop) {
       closeArrivals();
       return;
     }
-    if (req.track) state.mapStatus = !writeRecord("trip.v1", [req, state.stop]) && "Save failed";
+    if (req.track && !req.pick) {
+      state.mapStatus = !writeRecord("trip.v1", [req, state.stop]) && "Save failed";
+    }
     state.mapPending = false;
     state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - resp.start);
     draw();
