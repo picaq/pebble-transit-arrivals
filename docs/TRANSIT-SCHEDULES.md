@@ -8,6 +8,11 @@ only when the two differ by more than two minutes. The schedule minute counts
 down on the watch along with the live estimate. A matched timetable call belongs to the live row, even when the provider and GTFS use different headsign text. Explicit aimed times and verified trip identity take precedence over text matching; an ambiguous call must remain separate. When a live and timetable headsign refer to the same terminal, use the richest verified display name that fits the destination width and UTF-8 byte budget; abbreviate only when necessary. An RTPI record whose
 `schedulePrediction` flag is true is schedule-only for display.
 
+Scheduled arrivals keep the original GTFS headsign as their route identity
+when display cleaning shortens it. The phone sends that full name separately
+from the visible destination so route-map lookup cannot select a different
+pattern from the abbreviation.
+
 The stop list dims any checked stop without a reliable live prediction due
 within the next 70 minutes. The subtitle shows “no arrivals” followed by the
 known serving lines. Schedule-only stops stay dimmed, but their arrivals screen

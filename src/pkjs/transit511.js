@@ -982,7 +982,7 @@ function serveArrivals(list, asof, agency) {
     if (ms < -60000) continue; // already gone
     // `dest` may have been canonicalized against a timetable headsign. Keep
     // that full identity for the watch even when the display name is fitted.
-    var fullDest = String(list[i].dest || list[i].rawDest || "");
+    var fullDest = String(list[i].rawDest || list[i].dest || "");
     var displayDest = cleanDest(agency, fullDest);
     var a = {
       line: list[i].line,
