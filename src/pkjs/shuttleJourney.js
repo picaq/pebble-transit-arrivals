@@ -155,7 +155,7 @@ function frame(req, fix, now) {
   var live = prediction(session, target, now);
   var arrived = status.at && selected === target;
   var destinationArrived = !req.pick && req.d !== undefined && req.d >= trip.index &&
-    req.d <= last && arrived;
+    req.d <= last && status.at && selected >= req.d;
   var currentFix = freshFix(fix, now);
   var outsideDistance = currentFix ? pathDistance([fix.lon * 79000, -fix.lat * 100000], session.pattern[5]) : 0;
   var outsideRoute = !!(currentFix && outsideDistance > Math.max(250, fix.accuracy * 3 + 120));

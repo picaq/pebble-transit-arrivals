@@ -215,7 +215,7 @@ function frame(req, fix, now) {
   var at = onRoute && Math.abs(gps.along - route.calls[selected]) <= 65 &&
     distance(gps.point, route.stops[selected]) <= 85;
   var destinationArrived = !req.pick && req.d !== undefined && req.d >= route.origin &&
-    req.d <= last && at && selected === target;
+    req.d <= last && at && selected >= target;
   var currentFix = freshFix(fix, now);
   var routeDistance = currentFix ? distanceFromRoute(route, fix) : 0;
   var outsideRoute = !!(currentFix && routeDistance > Math.max(250, fix.accuracy * 3 + 120));
