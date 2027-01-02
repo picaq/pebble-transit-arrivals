@@ -424,6 +424,23 @@ function supplementArrivals(arrivals, scheduled, limit, agency) {
   arrivals.forEach(function (arrival) {
     var best = -1;
     var bestDiff = Infinity;
+    // BART trip IDs recur on later service dates, so pair by ID only inside a
+    // bounded window. This still folds a delayed live train into its schedule
+    // even after the five-minute headsign/time fallback would miss it.
+    if (arrival.v) {
+      scheduled.forEach(function (candidate, i) {
+        if (matched[i] || !candidate.v || String(arrival.v) !== String(candidate.v)) return;
+        var tripDiff = Math.abs(candidate.when - arrival.when);
+        if (tripDiff <= 6 * 60 * 60000 && tripDiff < bestDiff) {
+          best = i;
+          bestDiff = tripDiff;
+        }
+      });
+      if (best >= 0) {
+        matched[best] = true;
+        return;
+      }
+    }
     scheduled.forEach(function (candidate, i) {
       if (matched[i]) return;
       if (arrival.t && candidate.t) {

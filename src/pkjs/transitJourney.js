@@ -523,7 +523,11 @@ function getBartJourney(req, fix, now) {
   var exact = requestedTrip ? bartTripById(requestedTrip) : null;
   var baseDate = new Date(anchor);
   baseDate.setHours(0, 0, 0, 0);
-  var dateChoices = [new Date(baseDate.getTime() - DAY), baseDate, new Date(baseDate.getTime() + DAY)];
+  var previousDate = new Date(baseDate);
+  previousDate.setDate(previousDate.getDate() - 1);
+  var nextDate = new Date(baseDate);
+  nextDate.setDate(nextDate.getDate() + 1);
+  var dateChoices = [previousDate, baseDate, nextDate];
   var candidateTrip = exact;
   var candidateDate = null;
   var candidateIndex = -1;
