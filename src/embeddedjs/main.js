@@ -251,6 +251,8 @@ const NOW_W_OFFSET = render.getTextWidth("No", fontNarrow);
 const NARROW_Y_SHIFT = 3;
 const ARRIVAL_TEXT_W = render.width - ARRIVAL_TEXT_X - 4;
 const ARRIVAL_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const LIVE_WAIT_TEXT_W = render.getTextWidth(" · 129 min", fontSub);
+const LIST_LIVE_HORIZON_MS = 70 * 60000;
 const SCHEDULE_GAP = render.getTextWidth("M", fontLine);
 const SCHEDULE_MIN_W = render.getTextWidth("888", fontNarrow);
 const SCHEDULE_LINE_W = ARRIVAL_TEXT_W - SCHEDULE_GAP - SCHEDULE_MIN_W;
@@ -350,7 +352,7 @@ const state = {
   mapPixels: null,
   mapReq: null,
   mapRouteReq: null,
-  mapParent: MODE_LIST,
+  mapParent: MODE_ARRIVALS,
   mapPending: false,
   mapTop: 0,
   mapTapAt: 0,
@@ -388,6 +390,7 @@ const state = {
                               // without waiting out the 15 s request timeout
   arrTop: 0,                   // first visible arrival (scroll window)
   selDetail: "",
+  selCanonicalDetail: "",    // full timetable headsign paired with the display alias
   selLine: "",                // the route the cursor is on, "" = no cursor. This,
                               // not arrSel, is what draw() compares against: the
                               // cursor picks a ROUTE, and a route arrives more
@@ -488,6 +491,34 @@ function setRowsFromResponse(list) {
   while (i < state.rows.length && state.rows[i].b) i++;
   state.moreOff = state.rows.length - i;
   clampScroll();
+  updateLiveWaits(state.rows, Date.now());
+}
+
+// Live stop-list waits arrive as absolute phone timestamps. Refresh their
+// small labels before rendering, on the existing minute tick, rather than
+// allocating or reading storage in draw().
+function updateLiveWaits(rows, now) {
+  const end = Math.min(rows.length, state.top + VISIBLE_ROWS);
+  for (let i = state.top; i < end; i++) {
+    const row = rows[i];
+    if (!row.w) continue;
+    const due = Number(row.w) * 1000;
+    let minutes = -1;
+    if (isFinite(due) && due > 0 && now <= due + 60000) {
+      minutes = Math.max(0, Math.round((due - now) / 60000));
+    }
+    if (row.waitMin === minutes) continue;
+    row.waitMin = minutes;
+    if (minutes < 0) {
+      row.w = 0;
+      delete row.waitText;
+      delete row.title;
+      delete row.subtitle;
+    } else {
+      row.waitText = minutes >= 130 ? " · " + clockText(due) :
+        minutes ? " · " + minutes + " min" : " · Now";
+    }
+  }
 }
 
 // Keep the retained list at LIST_RETAIN_MAX by dropping the oldest NON-favorite
@@ -551,9 +582,11 @@ function fitVisibleRows(end = state.top + VISIBLE_ROWS) {
         // slicing the code's length off the front is exact.
         const displayAgency = row.d || row.a;
         row.agencyW = render.getTextWidth(displayAgency, fontAgency);
+        const waitSpace = row.w ? LIVE_WAIT_TEXT_W : 0;
         row.subtitle = ellipsize(
-          row.s.slice(displayAgency.length), fontSub, LIST_TEXT_W - row.agencyW
+          row.s.slice(displayAgency.length), fontSub, LIST_TEXT_W - row.agencyW - waitSpace
         );
+        row.waitX = 6 + row.agencyW + render.getTextWidth(row.subtitle, fontSub);
       }
     } else if (row.title !== undefined) {
       delete row.title;
@@ -562,6 +595,7 @@ function fitVisibleRows(end = state.top + VISIBLE_ROWS) {
       delete row.titleX;
       delete row.tokenX;
       delete row.agencyW;
+      delete row.waitX;
     }
   }
 }
@@ -705,6 +739,7 @@ function draw(fullMap) {
         }
         render.drawText(displayAgency, fontAgency, agFg, 6, y + 22);
         render.drawText(row.subtitle, fontSub, sub, 6 + row.agencyW, y + 22);
+        if (row.waitText) render.drawText(row.waitText, fontSub, sub, row.waitX, y + 22);
       }
     }
   } else if (state.mode === MODE_MAP) {
@@ -899,6 +934,30 @@ function draw(fullMap) {
 // from allocating a Date) on the 59 no-op ticks a minute. 12-hour, no leading
 // zero, no AM/PM (e.g. "3:45").
 function updateClock() {
+  if (state.minStamp < 0) {
+    state.status = watch.connected.app ? "Connecting…" : "Waiting for phone…";
+    const trip = readRecord("trip.v1");
+    if (trip && trip[0] && trip[0].track) {
+      state.mode = MODE_MAP;
+      state.mapReq = state.mapRouteReq = trip[0];
+      state.mapReq.pick = 0;
+      state.stop = trip[1];
+      state.refreshTimer = Timer.repeat(refreshJourney, 30000);
+      refreshJourney();
+    } else {
+      const pin = loadPin();
+      if (pin && pin.arrivals.length) {
+        state.mode = MODE_ARRIVALS;
+        state.stop = pin.stop;
+        restorePinArrivals(pin, true);
+        state.refreshTimer = Timer.repeat(fetchArrivals, 60000);
+      } else restoreSavedRows();
+    }
+    Timer.set(() => {
+      updateClock();
+      Timer.repeat(updateClock, 60000);
+    }, 60000 - (Date.now() % 60000));
+  }
   // secondchange fires every second. Gate on the integer minute stamp, which
   // Date.now() gives as a primitive (no allocation), so the 59 no-op ticks a
   // minute allocate NOTHING. Allocating a Date every second churned the tiny
@@ -917,6 +976,7 @@ function updateClock() {
   // and arrivals at once — the screen no longer freezes during a refresh, so the
   // countdown keeps moving even while a request is out.
   if (state.mode === MODE_ARRIVALS) tickArrivals();
+  else if (state.mode === MODE_LIST) updateLiveWaits(state.rows, ms);
   draw();
 }
 
@@ -947,7 +1007,9 @@ function localDayKey(date) {
   return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
 }
 
-// Update weekday hints only when the local date changes, not on each minute tick.
+// Refresh weekday hints only when the local date changes, so a timetable kept
+// open through midnight moves tomorrow's calls to today without Date churn on
+// every minute tick.
 function updateArrivalDays(now) {
   const today = new Date(now);
   const dayKey = localDayKey(today);
@@ -1154,6 +1216,7 @@ function fetchMore() {
       }
       state.moreOff += more.length; // cursor advances even when rows are evicted
       trimRetained();
+      updateLiveWaits(state.rows, Date.now());
       draw();
     })
     .catch(err => {
@@ -1167,6 +1230,7 @@ function restorePinArrivals(pin, locked) {
   if (locked && pin.line) {
     state.selLine = pin.line;
     state.selDetail = pin.dest || "";
+    state.selCanonicalDetail = pin.canonicalDest || "";
     state.selLocked = true;
     restoreSelection();
   }
@@ -1384,9 +1448,10 @@ function toggleFav() {
 function pinRoute() {
   const stop = state.stop;
   if (!stop) return;
+  const selected = state.arrivals[state.arrSel];
   const dest = stop.agency === "CT" ? undefined : state.selDetail;
   if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0, dest,
-      state.arrivals[state.arrSel])) {
+      selected)) {
     state.pinMsg = "Pin unchanged";
     draw();
     return;
@@ -1396,6 +1461,7 @@ function pinRoute() {
   // and leaving are separate acts (Up+Back leaves).
   state.selLocked = true;
   state.selDetail = dest || "";
+  state.selCanonicalDetail = selected && selected.x || "";
   state.pinMsg = "Pinned";
   // Tell the phone too, so its own record matches; nothing depends on the
   // answer, so do not hold anything open for it.
@@ -1419,7 +1485,9 @@ function pinRoute() {
 // ROUTE, moving it means moving to the next row with a different route or destination.
 function matchesArrival(arrival, line, detail) {
   return detail && arrival.t ? arrival.t === detail :
-    arrival.line === line && (!detail || arrival.dest === detail);
+    arrival.line === line && (!detail || (state.selLocked && arrival.p) ||
+      arrival.dest === detail || arrival.x === detail ||
+      arrival.dest === state.selCanonicalDetail || arrival.x === state.selCanonicalDetail);
 }
 
 function restoreSelection() {
@@ -1440,6 +1508,7 @@ function setArrSel(i) {
     state.arrSel = -1;
     state.selLine = "";
     state.selDetail = "";
+    state.selCanonicalDetail = "";
     state.selLocked = false;
     return;
   }
@@ -1447,6 +1516,7 @@ function setArrSel(i) {
   state.selLine = state.arrivals[i].line;
   const arrival = state.arrivals[i];
   state.selDetail = arrival.t ? (state.selLocked ? "" : arrival.t) : arrival.dest;
+  state.selCanonicalDetail = arrival.x || (state.selLocked ? state.selCanonicalDetail : "");
   state.arrTop = scrollTop(state.arrSel, state.arrTop, VISIBLE_ARRIVALS);
 }
 
@@ -1497,6 +1567,44 @@ function moveArrSel(dir) {
 // string, and a plain Back off the list clears it again (exitApp), so
 // deliberately quitting still leaves nothing behind.
 function closeArrivals() {
+  const checkRows = state.arrivals.length;
+  const preservePages = state.paginated;
+  if (preservePages && state.stop) {
+    let row;
+    for (let i = 0; i < state.rows.length; i++) {
+      const candidate = state.rows[i];
+      if (candidate.a === state.stop.agency && candidate.c === state.stop.code) {
+        row = candidate;
+        break;
+      }
+    }
+    if (row) {
+      const now = Date.now();
+      let earliestLive = 0;
+      for (let i = 0; i < state.arrivals.length; i++) {
+        const arrival = state.arrivals[i];
+        if (!arrival.s && arrival.whenMs >= now - 60000 &&
+            arrival.whenMs <= now + LIST_LIVE_HORIZON_MS &&
+            (!earliestLive || arrival.whenMs < earliestLive)) earliestLive = arrival.whenMs;
+      }
+      if (earliestLive) {
+        // A successful stop page is fresher evidence than a stale list row.
+        // Update this one retained row in place so page/cursor state survives.
+        delete row.m;
+        row.s = row.s.replace(" · no arrivals", "");
+        row.w = Math.round(earliestLive / 1000);
+        delete row.waitMin;
+        delete row.waitText;
+        delete row.title;
+        delete row.subtitle;
+        delete row.token;
+        delete row.titleX;
+        delete row.tokenX;
+        delete row.agencyW;
+        delete row.waitX;
+      }
+    }
+  }
   stopRefreshTimer();
   state.mode = MODE_LIST;
   state.stop = null;
@@ -1522,10 +1630,9 @@ function closeArrivals() {
   // frozen at whatever it was when saved, so landing back on it is exactly
   // the moment to ask for the current one.
   if (!state.rows.length) restoreSavedRows();
+  updateLiveWaits(state.rows, Date.now());
   draw();
-  if ((!state.rows.length || state.listText) && !state.nearbyPending) {
-    fetchNearby(false);
-  }
+  if (!preservePages && (checkRows || !state.rows.length || state.listText)) fetchNearby(checkRows);
 }
 
 // A pinned-stop boot does not need the cached list until the user leaves the
@@ -1669,7 +1776,11 @@ function fetchMap(offset, targetTop) {
     if (state.mapReq !== req) return;
     state.mapSaved = false;
     if (req.pick) req.pick = resp.selected + 1;
-    if (!resp.next && resp.tracking && resp.lastGps !== undefined) req.lastGps = resp.lastGps;
+    if (!resp.next && resp.tracking && resp.lastGps !== undefined) {
+      req.lastGps = resp.lastGps;
+      if (resp.lastGpsAt) req.lastGpsAt = resp.lastGpsAt;
+      if (resp.lastGpsAlong !== undefined) req.lastGpsAlong = resp.lastGpsAlong;
+    }
     if (resp.tile) {
       const bytes = Uint8Array.fromBase64(resp.plane);
       resp.plane = null;
@@ -1708,6 +1819,7 @@ function fetchMap(offset, targetTop) {
       closeArrivals();
       return;
     }
+    if (req.track) state.mapStatus = !writeRecord("trip.v1", [req, state.stop]) && "Save failed";
     state.mapPending = false;
     state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - resp.start);
     draw();
@@ -1730,7 +1842,7 @@ function openMap() {
     if (arrival) {
       req.c = state.stop.code;
       req.l = arrival.line;
-      req.dest = arrival.dest;
+      req.dest = arrival.x || state.selCanonicalDetail || arrival.dest;
       req.t = arrival.t;
       req.v = arrival.v;
       req.at = arrival.whenMs;
@@ -1785,7 +1897,7 @@ function toggleJourney() {
   req.pick = -req.track;
   req.d = req.alert = undefined;
   req.o = undefined;
-  req.lastGps = undefined;
+  req.lastGps = req.lastGpsAt = req.lastGpsAlong = undefined;
   releaseMap(true);
   fetchMap();
   if (req.track) state.refreshTimer = Timer.repeat(refreshJourney, 30000);
@@ -1853,7 +1965,7 @@ function mapButton(type) {
       if (!req.track) {
         req.track = 1;
         req.session = Date.now();
-        req.lastGps = undefined;
+        req.lastGps = req.lastGpsAt = req.lastGpsAlong = undefined;
         state.refreshTimer = Timer.repeat(refreshJourney, 30000);
       }
       releaseMap(false);
@@ -1958,7 +2070,12 @@ function closeAgencies() {
 }
 
 function listUpTap() {
-  if (state.sel > 0) { state.sel--; clampScroll(); draw(); }
+  if (state.sel > 0) {
+    state.sel--;
+    clampScroll();
+    updateLiveWaits(state.rows, Date.now());
+    draw();
+  }
   else if (Date.now() >= state.refrOkAt) {
     state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
     fetchNearby(true);
@@ -2040,12 +2157,17 @@ new Button({
     if (type === "up") state.upHeld = true;
     if (state.backHeld && state.upHeld && (state.mode !== MODE_MAP || (state.mapReq && state.mapReq.track))) {
       state.chordFired = true;
-      if (state.mode === MODE_MAP && !writeRecord("trip.v1", [state.mapReq, state.stop])) {
-        state.mapStatus = "Trip not saved";
-        draw();
+      if (state.upTimer) { Timer.clear(state.upTimer); state.upTimer = null; }
+      if (state.mode === MODE_MAP && state.mapReq && state.mapReq.track) {
+        Timer.set(() => {
+          if (writeRecord("trip.v1", [state.mapReq, state.stop])) watch.exit();
+          else {
+            state.mapStatus = "Trip not saved";
+            draw();
+          }
+        }, 0);
         return;
       }
-      if (state.upTimer) { Timer.clear(state.upTimer); state.upTimer = null; }
       watch.exit();
       return;
     }
@@ -2070,7 +2192,10 @@ new Button({
     if (state.mode === MODE_LIST) {
       if (type === "down") {
         if (state.sel < state.rows.length - 1) {
-          state.sel++; clampScroll(); draw();
+          state.sel++;
+          clampScroll();
+          updateLiveWaits(state.rows, Date.now());
+          draw();
         } else if (state.rows.length || state.status === "No stops nearby") {
           fetchMore(); // at the bottom: append more (farther) stops
         }
@@ -2162,9 +2287,7 @@ function refreshCurrent() {
 // Re-run the fetch when the phone-side settings change (e.g. the user enabled
 // another agency or entered an API key) — on either screen now, so a settings
 // change while viewing arrivals isn't ignored.
-protocol.onSettingsChanged = () => {
-  refreshCurrent();
-};
+protocol.onSettingsChanged = () => Timer.set(refreshCurrent, 0);
 
 // Re-fetch when the phone link is (re)established. A mid-session Bluetooth
 // reconnect otherwise left the running app showing stale data until it was
@@ -2188,50 +2311,7 @@ watch.addEventListener("connected", () => {
   else if (state.rows.length && !state.paginated) refreshCurrent();
 });
 
-state.status = watch.connected.app ? "Connecting…" : "Waiting for phone…";
-
-// Open on the stop you pinned, if there is one. This is the whole point of
-// keeping a copy here: the record is read before anything has been asked of
-// the phone, so the first frame shows real minutes even with the phone dead,
-// Bluetooth off, or pkjs still starting. The times are absolute, so they are
-// as correct now as they were when they were written — tickArrivals derives
-// the display from (whenMs - now) and drops the ones that have gone.
-//
-// Read exactly here, once, while the arena is emptiest and a JSON.parse is at
-// its cheapest (playbook §B). The blob is a few hundred bytes against the
-// 1.2–1.6 KB of free chunk a rows response needs.
-// The last list this watch saw, restored before the phone is asked anything.
-// With Bluetooth off the phone cannot answer at all, so without this the list
-// screen was simply empty — the pinned stop was remembered and nothing else.
-{
-  const trip = readRecord("trip.v1");
-  const pin = trip ? null : loadPin();
-  if (trip && trip[0] && trip[0].track && trip[1]) {
-    state.mode = MODE_MAP;
-    state.mapReq = state.mapRouteReq = trip[0];
-    state.mapReq.pick = 0;
-    state.mapParent = MODE_ARRIVALS;
-    state.stop = trip[1];
-    state.refreshTimer = Timer.repeat(refreshJourney, 30000);
-  } else if (pin && pin.arrivals.length) {
-    state.mode = MODE_ARRIVALS;
-    state.stop = pin.stop;
-    restorePinArrivals(pin, true);
-    state.refreshTimer = Timer.repeat(fetchArrivals, 60000);
-  } else restoreSavedRows();
-}
-draw();
-
-// Clock: tick the bottom-right time once a MINUTE via a Timer, aligned to the
-// wall-clock boundary — not a per-second "secondchange" listener. A per-second
-// wakeup churns the tiny heap every second for a display that only changes
-// once a minute (playbook §B). Timer.set lands on the next minute boundary,
-// then Timer.repeat holds the 60 s cadence.
-updateClock(); // paint immediately
-Timer.set(() => {
-  updateClock();
-  Timer.repeat(updateClock, 60000);
-}, 60000 - (Date.now() % 60000));
+Timer.set(updateClock, 0);
 
 // The first nearby fetch is driven by the phone: pkjs sends a
 // SettingsChanged ping from its "ready" handler (see src/pkjs/index.js),

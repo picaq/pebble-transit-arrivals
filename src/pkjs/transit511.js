@@ -35,6 +35,7 @@
 
 var BASE = "https://api.511.org/transit";
 var schedule = require("./transitSchedule");
+var displayNames = require("./displayNames");
 // The key is versioned because the SHAPE of a stop code has changed twice:
 // v1 held BART platform ids, v2 briefly held bare station ids, and v3 holds
 // station-direction codes ("901809-N", see SPLIT_BY_DIRECTION). Serving an old
@@ -646,6 +647,10 @@ function buildStopInfoMap(agency, data, alias) {
     if (e.liveTimes && isFinite(liveMs) && e.liveTimes.indexOf(liveMs) < 0) {
       e.liveTimes.push(liveMs);
     }
+    if (agency === "SM" && code === "341949" && line === "251" && isFinite(liveMs)) {
+      var live251 = e.live251 || (e.live251 = []);
+      if (live251.indexOf(liveMs) < 0) live251.push(liveMs);
+    }
   }
   return map;
 }
@@ -696,7 +701,7 @@ function downloadStopInfo(agency, apiKey, cb) {
           }
         }
       }
-      var entry = { ts: Date.now(), map: map };
+      var entry = { ts: Date.now(), map: map, schema: 2 };
       stopInfoCache[agency] = entry;
       saveStopInfoDisk(agency, entry);
       console.log("stop info " + agency + ": " +
@@ -707,7 +712,7 @@ function downloadStopInfo(agency, apiKey, cb) {
 }
 
 function getStopInfo(agency, apiKey, cb) {
-  var hasScheduleFallbacks = schedule.fallbackStopCodes(agency).length > 0;
+  var hasScheduleFallbacks = schedule.hasBundledSchedule(agency) || schedule.fallbackStopCodes(agency).length > 0;
   function withScheduleStops(map) {
     var stopCodes = schedule.fallbackStopCodes(agency);
     if (!stopCodes.length) return map;
@@ -718,7 +723,7 @@ function getStopInfo(agency, apiKey, cb) {
       var stopCode = stopCodes[i];
       var old = merged[stopCode];
       var entry = merged[stopCode] = old
-        ? { dirs: old.dirs, lines: old.lines.slice(), liveTimes: old.liveTimes }
+        ? { dirs: old.dirs, lines: old.lines.slice(), liveTimes: old.liveTimes, live251: old.live251 }
         : { dirs: [], lines: [], liveTimes: [] };
       var knownLines = schedule.getKnownLines(agency, stopCode);
       for (var j = 0; j < knownLines.length; j++) {
@@ -750,7 +755,7 @@ function getStopInfo(agency, apiKey, cb) {
     // Stale-while-revalidate: serve whatever we have, refresh behind it if the
     // fresh window has passed. (See the block comment above for why serving a
     // stale map is safe.)
-    if (now - entry.ts >= STOP_INFO_TTL_MS && !stopInfoRefreshing[agency]) {
+    if ((entry.schema !== 2 || now - entry.ts >= STOP_INFO_TTL_MS) && !stopInfoRefreshing[agency]) {
       downloadStopInfo(agency, apiKey); // fire-and-forget
     }
     return done(null, entry.map);
@@ -975,18 +980,28 @@ function serveArrivals(list, asof, agency) {
   for (var i = 0; i < list.length; i++) {
     var ms = list[i].when - now;
     if (ms < -60000) continue; // already gone
+    // `dest` may have been canonicalized against a timetable headsign. Keep
+    // that full identity for the watch even when the display name is fitted.
+    var fullDest = String(list[i].rawDest || list[i].dest || "");
+    var displayDest = cleanDest(agency, fullDest);
     var a = {
       line: list[i].line,
-      dest: list[i].dest,
+      dest: displayDest,
       min: Math.max(0, Math.round((list[i].when - (asof || now)) / 60000))
     };
+    // Keep the full terminal for route matching when the watch gets a
+    // shortened display label. Live and scheduled rows must share this
+    // identity so a pinned schedule route still matches after a live refresh.
+    if (fullDest !== displayDest) a.x = fullDest;
     if (a.min >= 130) a.whenMs = list[i].when;
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
     if (list[i].s) a.s = 1;
     if (list[i].t) a.t = list[i].t;
     if (list[i].v) a.v = list[i].v;
     if (list[i].h) a.h = list[i].h;
-    if (list[i].q) a.q = list[i].q;
+    var comparison = list[i].scheduledWhen || list[i].q;
+    if (!list[i].s && isFinite(comparison) && comparison > 0 &&
+        Math.abs(list[i].when - comparison) > 120000) a.q = comparison;
     if (agency === "BA" && list[i].scheduledWhen) a.u = list[i].scheduledWhen;
     out.push(a);
   }
@@ -1015,13 +1030,18 @@ var DEST_BOUND_RE = /\s+(North|South|East|West)bound\b/i;
 var DEST_PAREN_RE = /\s*\([^)]*\)\s*$/;
 var DEST_COMPASS_RE = /\b(North|South|East|West)\s+(?=\S)/g;
 function cleanDest(agency, raw) {
-  var d = String(raw || "");
-  if (agency === "CT") d = d.replace(DEST_BOUND_RE, "").replace(DEST_CALTRAIN_RE, "");
-  d = d.replace(DEST_PAREN_RE, "");
-  if (d.length > DEST_MAX) {
-    d = d.replace(DEST_COMPASS_RE, function (m, dir) { return dir.charAt(0) + " "; });
+  var d = String(raw || "").trim();
+  var opts = { width: 142, bold: false, maxBytes: DEST_MAX };
+  if (displayNames.fitsName(d, opts)) return d;
+  var variants = [];
+  if (agency === "CT") {
+    variants.push(d.replace(DEST_BOUND_RE, ""));
+    variants.push(d.replace(DEST_BOUND_RE, "").replace(DEST_CALTRAIN_RE, ""));
   }
-  return d.slice(0, DEST_MAX);
+  variants.push(d.replace(DEST_PAREN_RE, ""));
+  variants.push(d.replace(DEST_COMPASS_RE, function (m, dir) { return dir.charAt(0) + " "; }));
+  opts.aliases = variants;
+  return displayNames.fitName(d, opts);
 }
 
 // limit: how many arrivals to return (watch "load more" raises it). Bounded
@@ -1033,18 +1053,21 @@ function cleanDest(agency, raw) {
 // watch's whenMs arithmetic is only correct if it uses this rather than its
 // own clock at receipt.
 var MAX_ARRIVALS = 10;
-function getArrivals(agency, stopCode, apiKey, limit, cb) {
+function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
   limit = Math.max(1, Math.min(MAX_ARRIVALS, limit || 6));
   var cacheKey = agency + ":" + stopCode;
   var cached = anyArrivalsCache(cacheKey);
   var hasSchedule = schedule.hasScheduleFallback(agency, stopCode);
   function withSchedule(list, asof) {
     var now = Date.now();
-    var upcoming = list.filter(function (a) { return a.when >= now - 60000; });
+    var upcoming = list.filter(function (a) { return a.when >= now - 60000 && (!onlyLine || a.line === onlyLine); });
     if (hasSchedule) {
-      upcoming = schedule.supplementArrivals(upcoming,
-        schedule.getNextScheduledArrivals(agency, stopCode, now, MAX_ARRIVALS),
-        limit, agency);
+      var scheduled = schedule.getNextScheduledArrivals(agency, stopCode, now, MAX_ARRIVALS, false, onlyLine);
+      scheduled.forEach(function (arrival) {
+        arrival.rawDest = arrival.dest;
+        arrival.dest = cleanDest(agency, arrival.dest);
+      });
+      upcoming = schedule.supplementArrivals(upcoming, scheduled, limit, agency);
     }
     return serveArrivals(upcoming, asof, agency).slice(0, limit);
   }
@@ -1054,12 +1077,6 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
     var cachedServed = withSchedule(cached.list, cached.ts);
     if (cachedServed.length) {
       return cb(null, cachedServed, cached.ts);
-    }
-    if (hasSchedule) {
-      var cachedSchedule = schedule.getNextScheduledArrivals(agency, stopCode, Date.now(), limit);
-      if (cachedSchedule.length) {
-        return cb(null, serveArrivals(cachedSchedule), Date.now());
-      }
     }
     if (agency !== "CT" && !hasSchedule) return cb(null, cachedServed, cached.ts);
   }
@@ -1076,9 +1093,9 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
         return cb(null, cachedServed, cached.ts);
       }
     }
-    var scheduled = hasSchedule
-      ? schedule.getNextScheduledArrivals(agency, stopCode, Date.now(), limit) : [];
-    if (scheduled.length) return cb(null, serveArrivals(scheduled), Date.now());
+    var now = Date.now();
+    var scheduled = withSchedule([], now);
+    if (scheduled.length) return cb(null, scheduled, now);
     if (cachedServed.length) return cb(null, cachedServed, cached.ts);
     cb(err);
   }
@@ -1183,7 +1200,7 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       }
       if (agency === "SM" && reliable) {
         var busScheduleMs = aimed ? Date.parse(aimed) :
-          schedule.nearestScheduledTime(agency, stopCode, whenMs);
+          entry.line === "251" ? schedule.nearestScheduledTime(agency, stopCode, whenMs) : null;
         if (busScheduleMs !== null && isFinite(busScheduleMs) &&
             Math.abs(busScheduleMs - whenMs) > 120000) {
           entry.q = busScheduleMs;
@@ -1227,6 +1244,20 @@ function cachedArrivals(agency, stopCode) {
   return e ? { ts: e.ts, list: e.list } : null;
 }
 
+function nextCachedLive(agency, stopCode, now, horizon) {
+  var e = anyArrivalsCache(agency + ":" + stopCode);
+  if (!e) return 0;
+  now = now || Date.now();
+  horizon = horizon || 0;
+  var next = 0;
+  for (var i = 0; i < e.list.length; i++) {
+    var a = e.list[i];
+    if (!a.s && a.when >= now - 60000 && a.when <= now + horizon &&
+        (!next || a.when < next)) next = a.when;
+  }
+  return next;
+}
+
 var lastMapPattern = null;
 function fetchMapPatterns(agency, line, apiKey, cb) {
   if (!apiKey) return cb(new Error("No 511 API key"));
@@ -1250,6 +1281,8 @@ module.exports = {
   fetchMapPatterns: fetchMapPatterns,
   getArrivals: getArrivals,
   cachedArrivals: cachedArrivals,
+  nextCachedLive: nextCachedLive,
   getFavoriteStatus: getFavoriteStatus,
-  getStopInfo: getStopInfo
+  getStopInfo: getStopInfo,
+  lineToken: lineToken
 };

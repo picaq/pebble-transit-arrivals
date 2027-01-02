@@ -13,6 +13,8 @@ WARN_DAYS = 30
 
 def load_module_data(path):
     source = path.read_text(encoding="utf-8")
+    if source.startswith("//"):
+        source = source.split("\n", 1)[1]
     prefix = "module.exports = "
     if not source.startswith(prefix):
         raise ValueError(f"{path}: expected a module.exports JSON bundle")
@@ -111,6 +113,10 @@ def main():
         ("SamTrans 251 (SM)", parse_date(schedules["samtrans251"]["feedStart"]),
          parse_date(schedules["samtrans251"]["feedEnd"])),
     ]
+    for agency in ("SF", "AC", "GG", "SM", "SB"):
+        feed = load_module_data(ROOT / f"src/pkjs/transitBundledScheduleData{agency}.js")
+        entries.append((f"Bundled stop schedules ({agency})",
+                        parse_date(feed["start"]), parse_date(feed["end"])))
     intervals = bart_ranges(bart)
     if not intervals:
         raise ValueError("BART bundle has no service calendar ranges")

@@ -1,6 +1,8 @@
 var data = require("./transitScheduleData");
 var caltrainTrains = require("./transitCaltrainTrains");
 var holidays = require("./holidayCalendar");
+var bundled = require("./transitBundledSchedule");
+var displayNames = require("./displayNames");
 var bartData;
 var SCHEDULE_LOOKAHEAD_MS = 135 * 60000;
 var bartLinesByStop = {};
@@ -313,7 +315,12 @@ function getArrivals(agency, code, now, limit) {
 // few calls are found. This avoids widening the agency-wide stop-info scan,
 // which runs for every stop on the list. CT/SM stop at their bundled feed end;
 // recurring commuter schedules have a bounded 30-day holiday/calendar search.
-function getNextScheduledArrivals(agency, code, now, limit, physicalStop) {
+function getNextScheduledArrivals(agency, code, now, limit, physicalStop, onlyLine) {
+  var specialized251 = agency === "SM" && data.samtrans251.stops[String(code)] &&
+    (!onlyLine || onlyLine === "251");
+  if (bundled.supportsAgency(agency) && bundled.hasStop(agency, code) && !specialized251) {
+    return bundled.getArrivals(agency, code, now, limit, onlyLine);
+  }
   if (agency === "BA") ensureBartIndex();
   limit = Math.max(1, Math.min(10, limit || 3));
   var firstDate = new Date(now);
@@ -323,7 +330,9 @@ function getNextScheduledArrivals(agency, code, now, limit, physicalStop) {
     (agency === "SM" ? data.samtrans251.feedEnd :
       (agency === "BA" ? bartEndByStop[String(code)] : null));
   var maxDays = lastKey ? 400 : 30;
-  var out = [];
+  var out = specialized251 && !onlyLine
+    ? bundled.getArrivals(agency, code, now, limit).filter(function (a) { return a.line !== "251"; })
+    : [];
   for (var offset = 0; offset < maxDays; offset++) {
     var date = new Date(firstDate);
     date.setDate(date.getDate() + offset);
@@ -413,50 +422,183 @@ function caltrainArrivalsForDate(code, now, serviceDate) {
   return out;
 }
 
-function supplementArrivals(arrivals, scheduled, limit, agency) {
-  var result = arrivals.slice();
-  var counts = {};
-  arrivals.forEach(function (arrival) {
-    counts[arrival.line] = (counts[arrival.line] || 0) + 1;
-  });
-  var hasLive = arrivals.some(function (arrival) { return !arrival.s; });
-  var matched = {};
-  arrivals.forEach(function (arrival) {
-    var best = -1;
-    var bestDiff = Infinity;
-    // BART trip IDs recur on later service dates, so pair by ID only inside a
-    // bounded window. This still folds a delayed live train into its schedule
-    // even after the five-minute headsign/time fallback would miss it.
-    if (arrival.v) {
-      scheduled.forEach(function (candidate, i) {
-        if (matched[i] || !candidate.v || String(arrival.v) !== String(candidate.v)) return;
-        var tripDiff = Math.abs(candidate.when - arrival.when);
-        if (tripDiff <= 6 * 60 * 60000 && tripDiff < bestDiff) {
-          best = i;
-          bestDiff = tripDiff;
-        }
-      });
-      if (best >= 0) {
-        matched[best] = true;
-        return;
+function destinationKey(arrival) {
+  return String(arrival.dest || "").toLowerCase()
+    .replace(/\bstreet\b/g, "st")
+    .replace(/\bavenue\b/g, "ave")
+    .replace(/\bboulevard\b/g, "blvd")
+    .replace(/\bdrive\b/g, "dr")
+    .replace(/\broad\b/g, "rd")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function routeKey(arrival) {
+  return arrival.line + ":" + destinationKey(arrival);
+}
+
+function sameRoute(a, b) {
+  if (a.line !== b.line) return false;
+  var x = destinationKey(a), y = destinationKey(b);
+  return !x || !y || x === y ||
+    (x.length >= 5 && y.indexOf(x) === 0) || (y.length >= 5 && x.indexOf(y) === 0);
+}
+
+function matchingDirection(a, b) {
+  var aDir = a.dir || a.direction || "";
+  var bDir = b.dir || b.direction || "";
+  return !aDir || !bDir || String(aDir) === String(bDir);
+}
+
+function sameVehicleNearServiceTime(arrival, candidate) {
+  var aimed = Number(arrival.scheduledWhen || arrival.q);
+  if (isFinite(aimed)) return Math.abs(candidate.when - aimed) <= 60000;
+  return Math.abs(candidate.when - arrival.when) <= 6 * 60 * 60000;
+}
+
+function canonicalDestination(a, b) {
+  var left = String(a.dest || "");
+  var right = String(b.dest || "");
+  if (!left || !right || !sameRoute(a, b)) return "";
+  var fuller = left.length >= right.length ? left : right;
+  var shorter = left.length >= right.length ? right : left;
+  var opts = { width: 142, bold: false, maxBytes: 24, aliases: [shorter] };
+  if (displayNames.fitsName(fuller, opts)) return fuller;
+  var fitted = displayNames.fitName(fuller, opts);
+  return fitted && displayNames.fitsName(fitted, opts) ? fitted : "";
+}
+
+function candidateForLive(arrival, scheduled, matched) {
+  // Provider trip ids (BART) and train numbers (Caltrain) are stronger than
+  // headsign text, which commonly differs between SIRI and GTFS.
+  for (var i = 0; i < scheduled.length; i++) {
+    var candidate = scheduled[i];
+    if (matched[i] || !matchingDirection(arrival, candidate)) continue;
+    if (arrival.v && candidate.v && String(arrival.v) === String(candidate.v)) {
+      // A GTFS trip id recurs on each service day. Keep the ID authoritative
+      // for delayed predictions, but do not match tomorrow's same trip.
+      if (Math.abs(candidate.when - arrival.when) <= 6 * 60 * 60000) return i;
+      continue;
+    }
+    if (!sameVehicleNearServiceTime(arrival, candidate)) continue;
+    if (arrival.t && candidate.t && String(arrival.t) === String(candidate.t)) return i;
+  }
+
+  if (!arrival.line) return -1;
+  var anchor = arrival.scheduledWhen || arrival.q;
+  if (isFinite(anchor)) {
+    var anchored = [];
+    for (var j = 0; j < scheduled.length; j++) {
+      var aimedCandidate = scheduled[j];
+      if (aimedCandidate.line !== arrival.line || !matchingDirection(arrival, aimedCandidate) ||
+          Math.floor(aimedCandidate.when / 60000) !== Math.floor(anchor / 60000)) continue;
+      if (!matched[j]) anchored.push(j);
+    }
+    // Bundled feeds store times at minute precision. Prefer that same service
+    // minute before accepting an adjacent call inside the inclusive ±60s
+    // window; otherwise two consecutive trips with one headsign look equal.
+    if (!anchored.length) {
+      for (var j2 = 0; j2 < scheduled.length; j2++) {
+        var adjacent = scheduled[j2];
+        if (adjacent.line === arrival.line && matchingDirection(arrival, adjacent) &&
+            Math.abs(adjacent.when - anchor) <= 60000 && !matched[j2]) anchored.push(j2);
       }
     }
-    scheduled.forEach(function (candidate, i) {
-      if (matched[i]) return;
-      if (arrival.t && candidate.t) {
-        if (arrival.t !== candidate.t) return;
-      } else if (arrival.line !== candidate.line) return;
-      var diff = Math.abs((arrival.scheduledWhen || arrival.q || arrival.when) - candidate.when);
-      if (diff < bestDiff) { best = i; bestDiff = diff; }
-    });
-    if (best >= 0 && ((arrival.t && arrival.t === scheduled[best].t) ||
-        bestDiff <= 5 * 60000)) matched[best] = true;
+    // Aimed time is an authoritative trip anchor. Permit a provider headsign
+    // alias only when it identifies one scheduled call on this line/direction.
+    if (anchored.length > 1) {
+      var destinationMatch = -1;
+      var destinationMatches = 0;
+      for (var m = 0; m < anchored.length; m++) {
+        var anchoredCandidate = scheduled[anchored[m]];
+        if (arrival.dest && anchoredCandidate.dest && sameRoute(arrival, anchoredCandidate)) {
+          destinationMatch = anchored[m];
+          destinationMatches++;
+        }
+      }
+      if (destinationMatches === 1) anchored = destinationMatch;
+      else return -1;
+    } else if (anchored.length === 1) {
+      anchored = anchored[0];
+    } else {
+      anchored = -1;
+    }
+    return anchored >= 0 ? anchored : -1;
+  }
+
+  var best = -1;
+  var bestDiff = Infinity;
+  var secondDiff = Infinity;
+  for (var k = 0; k < scheduled.length; k++) {
+    var candidateByDest = scheduled[k];
+    if (matched[k] || candidateByDest.line !== arrival.line ||
+        !matchingDirection(arrival, candidateByDest) || !sameRoute(arrival, candidateByDest)) continue;
+    var diff = Math.abs(candidateByDest.when - arrival.when);
+    if (diff < bestDiff) { secondDiff = bestDiff; bestDiff = diff; best = k; }
+    else if (diff < secondDiff) secondDiff = diff;
+  }
+  return best >= 0 && bestDiff <= 5 * 60000 && secondDiff - bestDiff > 90000
+    ? best : -1;
+}
+
+function annotateScheduleMatches(arrivals, scheduled) {
+  var matched = {};
+  arrivals.forEach(function (arrival) {
+    var i = candidateForLive(arrival, scheduled, matched);
+    if (i < 0) return;
+    matched[i] = true;
+    var scheduleWhen = scheduled[i].when;
+    var liveKey = destinationKey(arrival);
+    var scheduledKey = destinationKey(scheduled[i]);
+    var canonical = canonicalDestination(arrival, scheduled[i]);
+    if (canonical) {
+      arrival.dest = canonical;
+      scheduled[i].dest = canonical;
+      for (var j = 0; j < scheduled.length; j++) {
+        var relatedScheduleKey = destinationKey(scheduled[j]);
+        if (scheduled[j].line === scheduled[i].line && scheduled[j].dest &&
+            matchingDirection(scheduled[i], scheduled[j]) &&
+            (relatedScheduleKey === liveKey || relatedScheduleKey === scheduledKey)) {
+          scheduled[j].dest = canonical;
+        }
+      }
+      for (var k = 0; k < arrivals.length; k++) {
+        var relatedLiveKey = destinationKey(arrivals[k]);
+        if (arrivals[k].line === arrival.line && arrivals[k].dest &&
+            matchingDirection(arrival, arrivals[k]) &&
+            (relatedLiveKey === liveKey || relatedLiveKey === scheduledKey)) {
+          arrivals[k].dest = canonical;
+        }
+      }
+    }
+    if (!arrival.s && (arrival.q || Math.abs(arrival.when - scheduleWhen) > 120000)) {
+      // Keep an authoritative aimed/previous q (which may include seconds)
+      // instead of replacing it with a minute-floored GTFS value.
+      if (!arrival.q && isFinite(arrival.scheduledWhen) &&
+          Math.abs(arrival.scheduledWhen - scheduleWhen) <= 60000) {
+        arrival.q = arrival.scheduledWhen;
+      } else if (!arrival.q) {
+        arrival.q = scheduleWhen;
+      }
+    }
   });
+  return matched;
+}
+
+function supplementArrivals(arrivals, scheduled, limit, agency) {
+  var result = arrivals.slice();
+  var matched = annotateScheduleMatches(arrivals, scheduled);
+  var counts = {};
+  arrivals.forEach(function (arrival) {
+    var key = routeKey(arrival);
+    counts[key] = (counts[key] || 0) + 1;
+  });
+  var hasLive = arrivals.some(function (arrival) { return !arrival.s; });
   for (var i = 0; i < scheduled.length && result.length < limit; i++) {
     var candidate = scheduled[i];
-    if (matched[i] || (agency !== "CT" && hasLive && (counts[candidate.line] || 0) >= 3)) continue;
+    var key = routeKey(candidate);
+    if (matched[i] || (agency !== "CT" && hasLive && (counts[key] || 0) >= 3)) continue;
     result.push(candidate);
-    counts[candidate.line] = (counts[candidate.line] || 0) + 1;
+    counts[key] = (counts[key] || 0) + 1;
   }
   result.sort(function (a, b) { return a.when - b.when; });
   return result;
@@ -474,7 +616,8 @@ function hasScheduleFallback(agency, code) {
     return !!bartLinesByStop[String(code)];
   }
   if (agency === "CT") return !!data.ct[String(code)];
-  if (agency === "SM") return !!data.samtrans251.stops[String(code)];
+  if (bundled.supportsAgency(agency)) return bundled.hasStop(agency, code) ||
+    (agency === "SM" && !!data.samtrans251.stops[String(code)]);
   var route = data.commute[agency];
   if (!route) return false;
   var codes = commuteStopGroup(agency, code);
@@ -484,7 +627,7 @@ function hasScheduleFallback(agency, code) {
 }
 
 function getKnownLines(agency, code) {
-  var lines = [];
+  var lines = bundled.knownLines(agency, code);
   if (agency === "BA") {
     ensureBartIndex();
     return (bartLinesByStop[String(code)] || []).slice();
@@ -494,7 +637,7 @@ function getKnownLines(agency, code) {
       if (pattern[0] && lines.indexOf(pattern[0]) < 0) lines.push(pattern[0]);
     });
   } else if (agency === "SM") {
-    if (data.samtrans251.stops[String(code)]) lines.push("251");
+    if (data.samtrans251.stops[String(code)] && lines.indexOf("251") < 0) lines.push("251");
   } else {
     var route = data.commute[agency];
     if (route) {
@@ -555,24 +698,22 @@ function commuteStopInfo(agency, cb, liveForCode) {
   var map = {};
   if (route) {
     commuteDisplayStops(agency).forEach(function (stop) {
-      var groupTimes = [];
-      var groupKnown = true;
+      var liveTimes = [];
+      var liveKnown = stop.codes.length > 0;
       stop.codes.forEach(function (code) {
         var live = liveForCode ? liveForCode(code) : null;
-        if (!live || !live.known) groupKnown = false;
-        if (live && Array.isArray(live.times)) {
-          for (var i = 0; i < live.times.length; i++) groupTimes.push(live.times[i]);
-        }
+        if (!live || !live.known || !Array.isArray(live.times)) liveKnown = false;
+        else live.times.forEach(function (when) {
+          if (liveTimes.indexOf(when) < 0) liveTimes.push(when);
+        });
+      });
+      stop.codes.forEach(function (code) {
         map[code] = {
           dirs: [], lines: getKnownLines(agency, code),
-          liveTimes: live && Array.isArray(live.times) ? live.times : [],
-          liveKnown: !!(live && live.known)
+          liveTimes: liveTimes,
+          liveKnown: liveKnown
         };
       });
-      // The primary code is the single row shown to the rider. Its availability
-      // represents all physical AM/PM boarding points in that display group.
-      map[stop.code].liveTimes = groupTimes;
-      map[stop.code].liveKnown = groupKnown;
     });
   }
   cb(null, map);
@@ -584,6 +725,7 @@ module.exports = {
   getArrivals: getArrivals,
   getNextScheduledArrivals: getNextScheduledArrivals,
   supplementArrivals: supplementArrivals,
+  annotateScheduleMatches: annotateScheduleMatches,
   getServiceTimes: getServiceTimes,
   getStopArrivals: getStopArrivals,
   hasArrivalsWithin: hasArrivalsWithin,
@@ -601,5 +743,6 @@ module.exports = {
   commuteDisplayStops: commuteDisplayStops,
   commuteStopGroup: commuteStopGroup,
   commuteStopInfo: commuteStopInfo,
+  hasBundledSchedule: bundled.supportsAgency,
   getKnownLines: getKnownLines
 };

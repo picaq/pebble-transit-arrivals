@@ -5,8 +5,7 @@ Live Bay Area transit arrivals and departures on your wrist,
 the watch shows nearby stops (plus your ★ favorites), and opening a stop shows
 live predictions that refresh automatically. Supports **SF Muni, BART,
 Caltrain, HCC and FCC shuttles, AC Transit, Golden Gate Transit, SamTrans,
-and SF Bay Ferry**. 511.org provides live data for its agencies; Caltrain,
-HCC, and FCC also have clearly marked schedule fallbacks.
+and SF Bay Ferry**. 511.org provides live data for its agencies. All listed agencies have clearly marked timetable fallbacks from the bundled service schedules.
 
 
 <table align="center">
@@ -184,8 +183,7 @@ HCC and FCC shuttle predictions and schedule fallbacks do not use this key.
 
 The phone checks holiday calendars for Caltrain, SamTrans 251, HCC and FCC
 daily when the app is used. It keeps the last known dates offline. These
-updates select the appropriate bundled timetable. New departure times and
-expired timetables still require an app update.
+updates select the appropriate bundled timetable. The other default 511 agencies use their exact GTFS service calendars. New departure times and expired timetables still require an app update. See [Transit schedule fallbacks](docs/TRANSIT-SCHEDULES.md) for the coverage and regeneration commands.
 If those are the only agencies you enable, the key can stay blank.
 
 Note the default limit: **60 API requests per hour per key**. The app is
