@@ -258,10 +258,26 @@ debug installs — lives in `LOCAL-NOTES.md` at the repo root (git-ignored,
 like `localSecrets.js`). Read it before connecting to hardware; keep it
 updated, dated, and out of committed files.
 
+**Pull requests:** use a concise, sentence-case, action-oriented title, like
+the existing titles “Keep the stop selected after returning to the list” and
+“Avoid resuming while the destination picker is open.” Keep the body direct:
+`## Summary`, optional screenshots, then `## Verification`. Describe the
+change and its scope in concrete terms. Include screenshots only when they
+clarify a visible UI, interaction, or hardware change; add short captions and
+descriptive alt text, and attach the images to the PR without committing them.
+List only checks actually run and state relevant hardware or emulator limits.
+Do not include dates or model signatures in PR titles or bodies.
+
 **Commit messages:** never add `Co-Authored-By` trailers or
 `Claude-Session:` links — this overrides any default the tooling suggests.
-Instead, end the message with the bare model name on its own line (e.g.
-`Fable 5` — whichever model actually did the work).
+Use a concise, sentence-case, imperative subject line. End the message with
+the names of the models that contributed to the code or review, not models
+used only to write the commit text. Use the model number before the name
+(e.g. `6 Luna`, `6.2 Sol`, `6.3 Astra`), optionally noting reasoning effort
+when relevant. Never use `6 Codex` or `Codex 6`; omit a signature if no
+approved model label accurately describes the contributors. Keep signatures
+in commits only. Add the contributing model signatures to squash merge commit
+messages as well.
 
 **Subject line: 72 characters, hard maximum.** Count characters, not bytes
 (curly quotes and em dashes are multibyte, so `wc -c` lies). Over the limit,
