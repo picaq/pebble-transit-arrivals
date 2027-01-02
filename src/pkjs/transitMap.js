@@ -3,15 +3,21 @@ var maps = require("./transitMapData");
 var schedule = require("./transitSchedule");
 var transit511 = require("./transit511");
 var bartJourneyData = require("./bartJourneyData");
+var displayNames = require("./displayNames");
 var PAGE_SIZE = 10;
 var GRID_SIZE = 64;
 
 function shortName(name) {
-  return String(name || "Stop")
-    .replace(/ Caltrain (?:Station )?(?:Northbound|Southbound)$/i, "")
-    .replace(/\bStreet\b/gi, "St").replace(/\bAvenue\b/gi, "Ave")
-    .replace(/\bBoulevard\b/gi, "Blvd").replace(/\bStation\b/gi, "Sta")
-    .replace(/\s*\((?:AM|PM) Only\)$/i, "").slice(0, 25);
+  var raw = String(name || "Stop");
+  var aliases = [];
+  var noPeriod = raw.replace(/\s*\((?:AM|PM) Only\)$/i, "");
+  if (noPeriod !== raw) aliases.push(noPeriod);
+  var caltrain = /^(.*) Caltrain (?:Station )?(Northbound|Southbound)$/i.exec(raw);
+  if (caltrain) {
+    aliases.push(caltrain[1] + " Caltrain " + caltrain[2]);
+    aliases.push(caltrain[1] + " " + caltrain[2]);
+  }
+  return displayNames.fitName(raw, { width: 167, bold: true, maxBytes: 25, aliases: aliases });
 }
 
 var shuttleCache = {};
@@ -84,7 +90,8 @@ function matchingArrival(agency, req, code) {
   var best = null;
   var diff = Infinity;
   (cache ? cache.list : []).forEach(function (arrival) {
-    if (arrival.line !== req.l || (req.dest && arrival.dest !== req.dest)) return;
+    if (arrival.line !== req.l ||
+        (req.dest && arrival.dest !== req.dest && arrival.rawDest !== req.dest)) return;
     var distance = Math.abs(arrival.when - Number(req.at || 0));
     if (distance < diff) { diff = distance; best = arrival; }
   });

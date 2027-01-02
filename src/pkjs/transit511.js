@@ -35,6 +35,7 @@
 
 var BASE = "https://api.511.org/transit";
 var schedule = require("./transitSchedule");
+var displayNames = require("./displayNames");
 // The key is versioned because the SHAPE of a stop code has changed twice:
 // v1 held BART platform ids, v2 briefly held bare station ids, and v3 holds
 // station-direction codes ("901809-N", see SPLIT_BY_DIRECTION). Serving an old
@@ -613,9 +614,7 @@ function buildStopInfoMap(agency, data, alias) {
   if (!Array.isArray(visits)) visits = [visits];
   var map = {};
   var newInfo = function (code) {
-    return agency === "CT" || schedule.hasScheduleFallback(agency, code)
-      ? { dirs: [], lines: [], liveTimes: [] }
-      : { dirs: [], lines: [] };
+    return { dirs: [], lines: [], liveTimes: [] };
   };
   for (var i = 0; i < visits.length; i++) {
     var v = visits[i];
@@ -648,6 +647,10 @@ function buildStopInfoMap(agency, data, alias) {
     if (e.liveTimes && isFinite(liveMs) && e.liveTimes.indexOf(liveMs) < 0) {
       e.liveTimes.push(liveMs);
     }
+    if (agency === "SM" && code === "341949" && line === "251" && isFinite(liveMs)) {
+      var live251 = e.live251 || (e.live251 = []);
+      if (live251.indexOf(liveMs) < 0) live251.push(liveMs);
+    }
   }
   return map;
 }
@@ -669,66 +672,75 @@ function downloadStopInfo(agency, apiKey, cb) {
       var waiters = stopInfoWaiters[agency] || [];
       delete stopInfoWaiters[agency];
       delete stopInfoRefreshing[agency];
-      var done = function (e, map) {
-        if (cb) cb(e, map);
-        for (var i = 0; i < waiters.length; i++) waiters[i](e, map);
+      var done = function (e, map, asof) {
+        if (cb) cb(e, map, asof);
+        for (var i = 0; i < waiters.length; i++) waiters[i](e, map, asof);
       };
       if (err) return done(err);
       var map = buildStopInfoMap(agency, data, alias);
       if (!map) return done(new Error("Unexpected 511 response"));
-      var entry = { ts: Date.now(), map: map };
+      // Keep line identities learned from earlier successful monitoring feeds
+      // even when today's feed has no visit at that platform. Current live
+      // times always come only from this response.
+      var previous = stopInfoCache[agency];
+      var previousMap = previous && previous.map;
+      if (!previousMap) {
+        var disk = loadStopInfoDisk(agency);
+        previousMap = disk && disk.map;
+      }
+      if (previousMap) {
+        for (var code in previousMap) {
+          var old = previousMap[code];
+          if (!old || !old.lines || !old.lines.length) continue;
+          var current = map[code];
+          if (!current) current = map[code] = {
+            dirs: old.dirs ? old.dirs.slice() : [], lines: [], liveTimes: []
+          };
+          for (var li = 0; li < old.lines.length; li++) {
+            if (current.lines.indexOf(old.lines[li]) < 0) current.lines.push(old.lines[li]);
+          }
+        }
+      }
+      var entry = { ts: Date.now(), map: map, schema: 2 };
       stopInfoCache[agency] = entry;
       saveStopInfoDisk(agency, entry);
       console.log("stop info " + agency + ": " +
         Object.keys(map).length + " stops");
-      done(null, map);
+      done(null, map, entry.ts);
     });
   });
 }
 
 function getStopInfo(agency, apiKey, cb) {
-  var hasScheduleFallbacks = schedule.fallbackStopCodes(agency).length > 0;
+  var hasScheduleFallbacks = schedule.hasBundledSchedule(agency) || schedule.fallbackStopCodes(agency).length > 0;
   function withScheduleStops(map) {
     var stopCodes = schedule.fallbackStopCodes(agency);
     if (!stopCodes.length) return map;
     var merged = {};
     map = map || {};
-    var now = Date.now();
-    var horizon = schedule.scheduleLookaheadMs;
-    for (var code in map) {
-      var old = map[code] || {};
-      if (!schedule.hasScheduleFallback(agency, code)) {
-        merged[code] = old;
-        continue;
-      }
-      var live = old.liveTimes || [];
-      var hasLive = false;
-      for (var i = 0; i < live.length; i++) {
-        if (live[i] >= now - 60000 && live[i] <= now + horizon) {
-          hasLive = true;
-          break;
-        }
-      }
-      if (hasLive || schedule.hasArrivalsWithin(agency, code, now, horizon)) {
-        merged[code] = old;
-      }
-    }
+    for (var code in map) merged[code] = map[code];
     for (var i = 0; i < stopCodes.length; i++) {
       var stopCode = stopCodes[i];
-      if (!merged[stopCode] && schedule.hasArrivalsWithin(agency, stopCode, now, horizon)) {
-        merged[stopCode] = { dirs: [], lines: [] };
+      var old = merged[stopCode];
+      var entry = merged[stopCode] = old
+        ? { dirs: old.dirs, lines: old.lines.slice(), liveTimes: old.liveTimes, live251: old.live251 }
+        : { dirs: [], lines: [], liveTimes: [] };
+      var knownLines = schedule.getKnownLines(agency, stopCode);
+      for (var j = 0; j < knownLines.length; j++) {
+        var line = lineToken(agency, knownLines[j]);
+        if (line && entry.lines.indexOf(line) < 0) entry.lines.push(line);
       }
     }
     return merged;
   }
-  function done(err, map) {
+  function done(err, map, asof) {
     if (hasScheduleFallbacks && err) {
       var partial = withScheduleStops({});
       partial.scheduleOnly = true;
       return cb(null, partial);
     }
     if (err) return cb(err);
-    cb(null, withScheduleStops(map));
+    cb(null, withScheduleStops(map), asof);
   }
 
   var now = Date.now();
@@ -743,10 +755,10 @@ function getStopInfo(agency, apiKey, cb) {
     // Stale-while-revalidate: serve whatever we have, refresh behind it if the
     // fresh window has passed. (See the block comment above for why serving a
     // stale map is safe.)
-    if (now - entry.ts >= STOP_INFO_TTL_MS && !stopInfoRefreshing[agency]) {
+    if ((entry.schema !== 2 || now - entry.ts >= STOP_INFO_TTL_MS) && !stopInfoRefreshing[agency]) {
       downloadStopInfo(agency, apiKey); // fire-and-forget
     }
-    return done(null, entry.map);
+    return done(null, entry.map, entry.ts);
   }
   downloadStopInfo(agency, apiKey, done); // absent: block on the first download
 }
@@ -898,7 +910,7 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
  * serve time, so a cached answer still ticks down correctly.
  */
 var ARRIVALS_TTL_MS = 45 * 1000;
-var fullArrivalsCache = {}; // "AGENCY:code" -> { ts, lim, list: [{line, dest, when, s?}] }
+var fullArrivalsCache = {}; // "AGENCY:code" -> { ts, lim, complete, list: [{line, dest, when, s?}] }
 
 // …and persisted, because pkjs is torn down when the watchapp closes, so the
 // in-memory copy above is empty on every launch. That made an offline launch
@@ -923,7 +935,7 @@ function loadArrivalsDisk(cacheKey) {
   try {
     var raw = localStorage.getItem(ARRIVALS_PREFIX + cacheKey);
     var e = raw ? JSON.parse(raw) : null;
-    return e && e.list && e.list.length ? e : null; // { ts, lim, list }
+    return e && Array.isArray(e.list) ? e : null; // { ts, lim, complete, list }
   } catch (e) {
     return null;
   }
@@ -968,17 +980,28 @@ function serveArrivals(list, asof, agency) {
   for (var i = 0; i < list.length; i++) {
     var ms = list[i].when - now;
     if (ms < -60000) continue; // already gone
+    // `dest` is the shared route identity after timetable matching. Keep it
+    // stable across live and scheduled departures even when their raw GTFS
+    // headsign differs; `r` carries that original headsign for map lookup.
+    var routeDest = String(list[i].dest || "");
+    var rawDest = String(list[i].rawDest || routeDest);
+    var displayDest = cleanDest(agency, routeDest);
     var a = {
       line: list[i].line,
-      dest: list[i].dest,
+      dest: displayDest,
       min: Math.max(0, Math.round((list[i].when - (asof || now)) / 60000))
     };
+    if (routeDest !== displayDest) a.x = routeDest;
+    if (rawDest && rawDest !== routeDest) a.r = rawDest;
+    if (a.min >= 130) a.whenMs = list[i].when;
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
     if (list[i].s) a.s = 1;
     if (list[i].t) a.t = list[i].t;
     if (list[i].v) a.v = list[i].v;
     if (list[i].h) a.h = list[i].h;
-    if (list[i].q) a.q = list[i].q;
+    var comparison = list[i].scheduledWhen || list[i].q;
+    if (!list[i].s && isFinite(comparison) && comparison > 0 &&
+        Math.abs(list[i].when - comparison) > 120000) a.q = comparison;
     if (agency === "BA" && list[i].scheduledWhen) a.u = list[i].scheduledWhen;
     out.push(a);
   }
@@ -1007,13 +1030,18 @@ var DEST_BOUND_RE = /\s+(North|South|East|West)bound\b/i;
 var DEST_PAREN_RE = /\s*\([^)]*\)\s*$/;
 var DEST_COMPASS_RE = /\b(North|South|East|West)\s+(?=\S)/g;
 function cleanDest(agency, raw) {
-  var d = String(raw || "");
-  if (agency === "CT") d = d.replace(DEST_BOUND_RE, "").replace(DEST_CALTRAIN_RE, "");
-  d = d.replace(DEST_PAREN_RE, "");
-  if (d.length > DEST_MAX) {
-    d = d.replace(DEST_COMPASS_RE, function (m, dir) { return dir.charAt(0) + " "; });
+  var d = String(raw || "").trim();
+  var opts = { width: 142, bold: false, maxBytes: DEST_MAX };
+  if (displayNames.fitsName(d, opts)) return d;
+  var variants = [];
+  if (agency === "CT") {
+    variants.push(d.replace(DEST_BOUND_RE, ""));
+    variants.push(d.replace(DEST_BOUND_RE, "").replace(DEST_CALTRAIN_RE, ""));
   }
-  return d.slice(0, DEST_MAX);
+  variants.push(d.replace(DEST_PAREN_RE, ""));
+  variants.push(d.replace(DEST_COMPASS_RE, function (m, dir) { return dir.charAt(0) + " "; }));
+  opts.aliases = variants;
+  return displayNames.fitName(d, opts);
 }
 
 // limit: how many arrivals to return (watch "load more" raises it). Bounded
@@ -1025,17 +1053,21 @@ function cleanDest(agency, raw) {
 // watch's whenMs arithmetic is only correct if it uses this rather than its
 // own clock at receipt.
 var MAX_ARRIVALS = 10;
-function getArrivals(agency, stopCode, apiKey, limit, cb) {
+function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
   limit = Math.max(1, Math.min(MAX_ARRIVALS, limit || 6));
   var cacheKey = agency + ":" + stopCode;
   var cached = anyArrivalsCache(cacheKey);
   var hasSchedule = schedule.hasScheduleFallback(agency, stopCode);
   function withSchedule(list, asof) {
     var now = Date.now();
-    var upcoming = list.filter(function (a) { return a.when >= now - 60000; });
+    var upcoming = list.filter(function (a) { return a.when >= now - 60000 && (!onlyLine || a.line === onlyLine); });
     if (hasSchedule) {
-      upcoming = schedule.supplementArrivals(upcoming,
-        schedule.getArrivals(agency, stopCode, now, MAX_ARRIVALS), limit, agency);
+      var scheduled = schedule.getNextScheduledArrivals(agency, stopCode, now, MAX_ARRIVALS, false, onlyLine);
+      scheduled.forEach(function (arrival) {
+        arrival.rawDest = arrival.dest;
+        arrival.dest = cleanDest(agency, arrival.dest);
+      });
+      upcoming = schedule.supplementArrivals(upcoming, scheduled, limit, agency);
     }
     return serveArrivals(upcoming, asof, agency).slice(0, limit);
   }
@@ -1044,15 +1076,11 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
   if (cached && Date.now() - cached.ts < ARRIVALS_TTL_MS && cached.lim >= limit) {
     var cachedServed = withSchedule(cached.list, cached.ts);
     if (cachedServed.length) {
-      return cb(null, cachedServed, cached.ts);
+      return cb(null, cachedServed, cached.ts, cached.complete === true);
     }
-    if (hasSchedule) {
-      var cachedSchedule = schedule.getArrivals(agency, stopCode, Date.now(), limit);
-      if (cachedSchedule.length) {
-        return cb(null, serveArrivals(cachedSchedule), Date.now());
-      }
+    if (agency !== "CT" && !hasSchedule) {
+      return cb(null, cachedServed, cached.ts, cached.complete === true);
     }
-    if (agency !== "CT" && !hasSchedule) return cb(null, cachedServed, cached.ts);
   }
 
   // Whatever we end up with, `cached` is the floor: if the network is gone
@@ -1064,13 +1092,15 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       if (cachedServed.length) {
         console.log("511: " + err.message + " — serving arrivals from " +
           Math.round((Date.now() - cached.ts) / 1000) + "s ago");
-        return cb(null, cachedServed, cached.ts);
+        // A cache fallback can keep positive live evidence visible, but an
+        // error is never proof that an older list ETA has no live vehicle.
+        return cb(null, cachedServed, cached.ts, false);
       }
     }
-    var scheduled = hasSchedule
-      ? schedule.getArrivals(agency, stopCode, Date.now(), limit) : [];
-    if (scheduled.length) return cb(null, serveArrivals(scheduled), Date.now());
-    if (cachedServed.length) return cb(null, cachedServed, cached.ts);
+    var now = Date.now();
+    var scheduled = withSchedule([], now);
+    if (scheduled.length) return cb(null, scheduled, now, false);
+    if (cachedServed.length) return cb(null, cachedServed, cached.ts, false);
     cb(err);
   }
 
@@ -1174,7 +1204,7 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       }
       if (agency === "SM" && reliable) {
         var busScheduleMs = aimed ? Date.parse(aimed) :
-          schedule.nearestScheduledTime(agency, stopCode, whenMs);
+          entry.line === "251" ? schedule.nearestScheduledTime(agency, stopCode, whenMs) : null;
         if (busScheduleMs !== null && isFinite(busScheduleMs) &&
             Math.abs(busScheduleMs - whenMs) > 120000) {
           entry.q = busScheduleMs;
@@ -1192,24 +1222,24 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
       }
       list.push(entry);
     }
-    // An empty result is not worth persisting over a list that still has
-    // trains in it — 511 returns nothing at all during a service outage, and
-    // overwriting would throw away the last thing we knew.
+    // A successful empty StopMonitoring response is authoritative and must
+    // replace the persisted snapshot. Failed requests return through fallback
+    // above, where the last successful list stays intact.
     if (hasSchedule && !list.some(function (a) { return !a.s; }) &&
         cached && now - cached.ts <= 2 * ARRIVALS_TTL_MS) {
       var recentLive = serveArrivals(cached.list, cached.ts).filter(function (a) {
         return !a.s;
       });
-      if (recentLive.length) return cb(null, withSchedule(cached.list, cached.ts), cached.ts);
+      if (recentLive.length) {
+        return cb(null, withSchedule(cached.list, cached.ts), cached.ts, list.length < limit);
+      }
     }
-    var entry = { ts: now, lim: limit, list: list };
+    // The loop scans every visit that does not produce an accepted arrival;
+    // only hitting the accepted-result limit makes the snapshot partial.
+    var entry = { ts: now, lim: limit, complete: list.length < limit, list: list };
     fullArrivalsCache[cacheKey] = entry;
-    if (list.length || !cached) saveArrivalsDisk(cacheKey, entry);
-    if (!list.length && hasSchedule) {
-      var scheduled = schedule.getArrivals(agency, stopCode, now, limit);
-      if (scheduled.length) return cb(null, serveArrivals(scheduled), now);
-    }
-    cb(null, withSchedule(list, now), now);
+    saveArrivalsDisk(cacheKey, entry);
+    cb(null, withSchedule(list, now), now, entry.complete);
   }, hasSchedule ? 8000 : undefined);
 }
 
@@ -1220,6 +1250,27 @@ function getArrivals(agency, stopCode, apiKey, limit, cb) {
 function cachedArrivals(agency, stopCode) {
   var e = anyArrivalsCache(agency + ":" + stopCode);
   return e ? { ts: e.ts, list: e.list } : null;
+}
+
+function nextCachedLive(agency, stopCode, now, horizon) {
+  var snapshot = cachedLiveSnapshot(agency, stopCode, now, horizon);
+  return snapshot ? snapshot.next : 0;
+}
+
+function cachedLiveSnapshot(agency, stopCode, now, horizon) {
+  var e = anyArrivalsCache(agency + ":" + stopCode);
+  if (!e) return null;
+  now = now || Date.now();
+  horizon = horizon || 0;
+  var next = 0;
+  for (var i = 0; i < e.list.length; i++) {
+    var a = e.list[i];
+    if (!a.s && a.when >= now - 60000 && a.when <= now + horizon &&
+        (!next || a.when < next)) next = a.when;
+  }
+  return { ts: e.ts, next: next, fresh: now - e.ts <= 2 * ARRIVALS_TTL_MS,
+    complete: e.complete === true ||
+      (e.complete === undefined && e.lim > 0 && e.list.length < e.lim) };
 }
 
 var lastMapPattern = null;
@@ -1245,6 +1296,9 @@ module.exports = {
   fetchMapPatterns: fetchMapPatterns,
   getArrivals: getArrivals,
   cachedArrivals: cachedArrivals,
+  nextCachedLive: nextCachedLive,
+  cachedLiveSnapshot: cachedLiveSnapshot,
   getFavoriteStatus: getFavoriteStatus,
-  getStopInfo: getStopInfo
+  getStopInfo: getStopInfo,
+  lineToken: lineToken
 };

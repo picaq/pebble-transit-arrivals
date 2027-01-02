@@ -5,6 +5,7 @@ var transit511 = require("./transit511");
 var journeyData = require("./caltrainJourneyData");
 var bartData = require("./bartJourneyData");
 var completion = require("./journeyCompletion");
+var displayNames = require("./displayNames");
 
 var MINUTE = 60000;
 var DAY = 24 * 60 * MINUTE;
@@ -32,10 +33,13 @@ function confirmedDestinationArrival(source, selected, destination, atDestinatio
 
 function stationName(code) {
   var raw = String((maps.CT.names || {})[String(code)] || code);
-  raw = raw.replace(/ Caltrain (?:Station )?(?:Northbound|Southbound)$/i, "");
-  raw = raw.replace(/\bStreet\b/gi, "St").replace(/\bAvenue\b/gi, "Ave")
-    .replace(/\bBoulevard\b/gi, "Blvd").replace(/\bStation\b/gi, "Sta");
-  return raw.slice(0, 25);
+  var aliases = [];
+  var caltrain = /^(.*) Caltrain (?:Station )?(Northbound|Southbound)$/i.exec(raw);
+  if (caltrain) {
+    aliases.push(caltrain[1] + " Caltrain " + caltrain[2]);
+    aliases.push(caltrain[1] + " " + caltrain[2]);
+  }
+  return displayNames.fitName(raw, { width: 167, bold: true, maxBytes: 25, aliases: aliases });
 }
 
 function parsePattern(trainNo) {
@@ -497,10 +501,6 @@ function serviceRuns(service, date) {
   return !!(service[0] & (1 << ((date.getDay() + 6) % 7)));
 }
 
-function bartTime(date, seconds) {
-  return date.getTime() + seconds * 1000;
-}
-
 function sameDestination(a, b) {
   function clean(value) {
     return String(value || "").toLowerCase().replace(/\bn\s+(?=san\s+jose\b)/g, "north ").replace(/intl/g, "international")
@@ -537,24 +537,28 @@ function getBartJourney(req, fix, now) {
   var exact = requestedTrip ? bartTripById(requestedTrip) : null;
   var baseDate = new Date(anchor);
   baseDate.setHours(0, 0, 0, 0);
-  var dateChoices = [new Date(baseDate.getTime() - DAY), baseDate, new Date(baseDate.getTime() + DAY)];
+  var previousDate = new Date(baseDate);
+  previousDate.setDate(previousDate.getDate() - 1);
+  var nextDate = new Date(baseDate);
+  nextDate.setDate(nextDate.getDate() + 1);
+  var dateChoices = [previousDate, baseDate, nextDate];
   var candidateTrip = exact;
   var candidateDate = null;
   var candidateIndex = -1;
   var candidateTime = NaN;
 
-  function routeMatches(trip, codes) {
+  function routeMatches(trip, codes, verifiedTripId) {
     var route = bartData.routes[trip[1]];
     if (!route || (line && route[0].toLowerCase() !== line.toLowerCase()) ||
         (direction && route[1] !== direction)) return -1;
     var terminal = codes.length && bartData.stations[codes[codes.length - 1]];
-    if (req.dest && terminal && !sameDestination(req.dest, terminal[0])) return -1;
+    if (!verifiedTripId && req.dest && terminal && !sameDestination(req.dest, terminal[0])) return -1;
     return codes.indexOf(station);
   }
 
   if (exact) {
     var exactCodes = bartData.patterns[exact[3]];
-    candidateIndex = routeMatches(exact, exactCodes);
+    candidateIndex = routeMatches(exact, exactCodes, true);
     if (candidateIndex < 0) exact = null;
   }
   if (exact) {
@@ -563,7 +567,7 @@ function getBartJourney(req, fix, now) {
     var closest = Infinity;
     for (var di = 0; di < dateChoices.length; di++) {
       if (!serviceRuns(service, dateChoices[di])) continue;
-      var exactAt = bartTime(dateChoices[di], exact[4][candidateIndex]);
+      var exactAt = schedule.bartServiceTime(dateChoices[di], exact[4][candidateIndex]);
       if (Math.abs(exactAt - anchor) < closest) {
         closest = Math.abs(exactAt - anchor);
         candidateDate = dateChoices[di];
@@ -584,7 +588,7 @@ function getBartJourney(req, fix, now) {
       var active = bartData.services[trip[2]];
       for (var dj = 0; dj < dateChoices.length; dj++) {
         if (!serviceRuns(active, dateChoices[dj])) continue;
-        var scheduled = bartTime(dateChoices[dj], trip[4][atIndex]);
+        var scheduled = schedule.bartServiceTime(dateChoices[dj], trip[4][atIndex]);
         var distance = Math.abs(scheduled - anchor);
         if (distance < bestDistance) {
           secondDistance = bestDistance;
@@ -614,7 +618,7 @@ function getBartJourney(req, fix, now) {
     if (!info) continue;
     stops.push({
       code: code + "-" + route[1], name: info[0], lat: info[1], lon: info[2],
-      when: bartTime(candidateDate, times[si])
+      when: schedule.bartServiceTime(candidateDate, times[si])
     });
   }
   if (!stops.length) throw new Error("BART trip has no remaining stops");
@@ -745,7 +749,8 @@ function getBartJourney(req, fix, now) {
   if (req.o !== undefined && pick < 0) pageStart = Math.max(0, Math.min(stops.length - 1, Number(req.o) || 0));
   var rows = [];
   for (var rowIndex = pageStart; rowIndex < stops.length && rows.length < PAGE_SIZE; rowIndex++) {
-    rows.push(stops[rowIndex].name.slice(0, 25));
+    rows.push(displayNames.fitName(stops[rowIndex].name,
+      { width: 167, bold: true, maxBytes: 25 }));
   }
   var focus = pick >= 0 ? pick : selected;
   var target = pick >= 0 ? stops[pick] : (req.d !== undefined ? stops[Math.max(0, Math.min(stops.length - 1, Number(req.d)))] : null);

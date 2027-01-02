@@ -92,14 +92,20 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, agencies) {
     var now = Date.now();
     var remaining = 2;
     var combined = [];
+    var combinedSeen = {};
     var finish = function (list, asof) {
       (list || []).forEach(function (arrival) {
-        var due = asof + arrival.min * 60000;
+        var due = arrival.whenMs !== undefined
+          ? arrival.whenMs : asof + arrival.min * 60000;
+        var key = arrival.line + "|" + arrival.dest + "|" + due;
+        if (combinedSeen[key]) return;
+        combinedSeen[key] = 1;
         var row = {
           line: arrival.line,
           dest: arrival.dest,
           min: Math.max(0, Math.round((due - now) / 60000))
         };
+        if (arrival.whenMs !== undefined) row.whenMs = due;
         if (arrival.s) row.s = 1;
         if (arrival.k) row.k = arrival.k;
         if (arrival.t) row.t = arrival.t;
@@ -136,7 +142,7 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, agencies) {
         finish((arrivals || []).filter(function (arrival) {
           return arrival.line === "251";
         }), asof || now);
-      });
+      }, "251");
     return;
   }
   transit511.getArrivals(agency, stopCode, apiKey, limit, cb);
@@ -167,24 +173,61 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
 }
 
 function stopInfoKnown(agency, code, map) {
-  return !!map && (!map.scheduleOnly || !!map[code] ||
-    (schedules.hasScheduleFallback(agency, code) && schedules.hasScheduleCoverage(agency, Date.now())));
+  // A map produced only from schedules after a failed API request is useful
+  // for the arrivals screen. Its scheduled entries establish a quiet stop;
+  // absent entries remain unknown because the live lookup failed.
+  if (!map) return false;
+  return !map.scheduleOnly || schedules.hasScheduleFallback(agency, code);
+}
+
+function nextCachedLive(agency, code, now, horizon) {
+  return transit511.nextCachedLive(agency, code, now, horizon);
+}
+
+function cachedLiveSnapshot(agency, code, now, horizon) {
+  return transit511.cachedLiveSnapshot(agency, code, now, horizon);
+}
+
+function stopInfoFor(agency, code, map, sourceAt) {
+  var info = map && map[code];
+  var known = schedules.hasBundledSchedule(agency)
+    ? schedules.getKnownLines(agency, code) : [];
+  if (!known.length) {
+    if (!sourceAt) return info;
+    if (!info) return { dirs: [], lines: [], liveTimes: [], sourceAt: sourceAt };
+    var copy = {};
+    for (var key in info) copy[key] = info[key];
+    copy.sourceAt = sourceAt;
+    return copy;
+  }
+  var lines = info ? info.lines.slice() : [];
+  known.forEach(function (line) {
+    line = transit511.lineToken(agency, line);
+    if (line && lines.indexOf(line) < 0) lines.push(line);
+  });
+  return { dirs: info ? info.dirs : [], lines: lines, liveTimes: info ? info.liveTimes : [],
+    sourceAt: sourceAt };
 }
 
 function getStopInfo(agency, apiKey, cb) {
   if (COMMUTE_AGENCIES[agency]) {
     return transitCommute.getStopInfo(agency, apiKey, function (err, map) {
       if (err) return cb(err);
-      if (schedules.hasArrivalsWithin("SM", "341949", Date.now())) {
-        map[HILLSDALE_CODE] = map[HILLSDALE_CODE] || { dirs: [], lines: [] };
-        return cb(null, map);
+      map[HILLSDALE_CODE] = map[HILLSDALE_CODE] || {
+        dirs: [], lines: schedules.getKnownLines(agency, HILLSDALE_CODE),
+        liveTimes: [], liveKnown: false
+      };
+      if (map[HILLSDALE_CODE].lines.indexOf("251") < 0) {
+        map[HILLSDALE_CODE].lines.push("251");
       }
-      if (map[HILLSDALE_CODE] || !apiKey) return cb(null, map);
-      transit511.getStopInfo("SM", apiKey, function (busErr, busMap) {
-        if (!busErr && busMap && busMap["341949"]) {
-          map[HILLSDALE_CODE] = { dirs: [], lines: [] };
+      if (!apiKey) return cb(null, map);
+      transit511.getStopInfo("SM", apiKey, function (busErr, busMap, sourceAt) {
+        var bus = !busErr && busMap && busMap["341949"];
+        if (bus) {
+          var entry = map[HILLSDALE_CODE];
+          entry.liveTimes = (entry.liveTimes || []).concat(bus.live251 || []);
         }
-        cb(null, map);
+        cb(null, map, sourceAt);
       });
     });
   }
@@ -196,5 +239,8 @@ module.exports = {
   getArrivals: getArrivals,
   getFavoriteStatus: getFavoriteStatus,
   getStopInfo: getStopInfo,
-  stopInfoKnown: stopInfoKnown
+  stopInfoFor: stopInfoFor,
+  stopInfoKnown: stopInfoKnown,
+  nextCachedLive: nextCachedLive,
+  cachedLiveSnapshot: cachedLiveSnapshot
 };

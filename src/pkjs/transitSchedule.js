@@ -1,7 +1,34 @@
 var data = require("./transitScheduleData");
 var caltrainTrains = require("./transitCaltrainTrains");
 var holidays = require("./holidayCalendar");
+var bundled = require("./transitBundledSchedule");
+var displayNames = require("./displayNames");
+var bartData;
 var SCHEDULE_LOOKAHEAD_MS = 135 * 60000;
+var bartLinesByStop = {};
+var bartTripsByStop = {};
+var bartEndByStop = {};
+function ensureBartIndex() {
+  if (bartData) return;
+  bartData = require("./bartJourneyData");
+  for (var bartTripIndex = 0; bartTripIndex < bartData.trips.length; bartTripIndex++) {
+    var bartTrip = bartData.trips[bartTripIndex];
+    var bartRoute = bartData.routes[bartTrip[1]];
+    var bartPattern = bartData.patterns[bartTrip[3]];
+    if (!bartRoute || !bartPattern) continue;
+    for (var bartStopIndex = 0; bartStopIndex < bartPattern.length; bartStopIndex++) {
+      var bartCode = bartPattern[bartStopIndex] + "-" + bartRoute[1];
+      var bartLines = bartLinesByStop[bartCode] || (bartLinesByStop[bartCode] = []);
+      if (bartLines.indexOf(bartRoute[0]) < 0) bartLines.push(bartRoute[0]);
+      (bartTripsByStop[bartCode] || (bartTripsByStop[bartCode] = [])).push(bartTrip);
+      var serviceEnd = bartData.services[bartTrip[2]][2];
+      if (!bartEndByStop[bartCode] || serviceEnd > bartEndByStop[bartCode]) {
+        bartEndByStop[bartCode] = serviceEnd;
+      }
+    }
+  }
+}
+
 
 function dateKey(date) {
   var month = date.getMonth() + 1;
@@ -30,6 +57,11 @@ function eventTime(serviceDate, minute) {
   var date = midnight(serviceDate);
   date.setMinutes(minute);
   return date.getTime();
+}
+
+function bartServiceTime(serviceDate, seconds) {
+  var noon = new Date(serviceDate.getFullYear(), serviceDate.getMonth(), serviceDate.getDate(), 12);
+  return noon.getTime() - 12 * 60 * 60 * 1000 + seconds * 1000;
 }
 
 function inRange(key, start, end) {
@@ -255,36 +287,14 @@ function upcomingServiceTimes(load, agency, code, now) {
 }
 
 function caltrainArrivals(code, now, limit) {
-  var stop = data.ct[String(code)];
-  if (!stop) return [];
   var dates = [new Date(now), new Date(now), new Date(now)];
   dates[0].setDate(dates[0].getDate() - 1);
   dates[2].setDate(dates[2].getDate() + 1);
   var out = [];
   for (var d = 0; d < dates.length; d++) {
-    var serviceDate = dates[d];
-    var serviceKey = dateKey(serviceDate);
-    if (!inRange(serviceKey, data.feedStart, data.feedEnd)) continue;
-    var day = serviceType("CT", serviceDate);
-    if (day === "closed") continue;
-    for (var p = 0; p < stop[3].length; p++) {
-      var pattern = stop[3][p];
-      var times = day === "special" ? pattern[4] :
-        (day === "weekend" ? pattern[3] : pattern[2]);
-      for (var t = 0; t < times.length; t++) {
-        var when = eventTime(serviceDate, times[t]);
-        if (when < now - 60000 || (d === 2 && when > now + SCHEDULE_LOOKAHEAD_MS)) continue;
-        var kind = day === "special" ? "special" :
-          (day === "weekend" ? "weekend" : "weekday");
-        var trainNo = caltrainTrainNumberAtStopTime(code, kind, times[t]);
-        var arrival = { line: pattern[0], dest: pattern[1], when: when, s: 1 };
-        if (trainNo) {
-          arrival.t = trainNo;
-          arrival.h = scheduledClockTime(when);
-        }
-        out.push(arrival);
-      }
-    }
+    var calls = caltrainArrivalsForDate(code, now, dates[d]);
+    if (d === 2) calls = calls.filter(function (call) { return call.when <= now + SCHEDULE_LOOKAHEAD_MS; });
+    out = out.concat(calls);
   }
   out.sort(function (a, b) { return a.when - b.when; });
   return out.slice(0, limit);
@@ -301,33 +311,299 @@ function getArrivals(agency, code, now, limit) {
   return commuteArrivals(agency, code, now, limit);
 }
 
-function supplementArrivals(arrivals, scheduled, limit, agency) {
-  var result = arrivals.slice();
-  var counts = {};
-  arrivals.forEach(function (arrival) {
-    counts[arrival.line] = (counts[arrival.line] || 0) + 1;
-  });
-  var hasLive = arrivals.some(function (arrival) { return !arrival.s; });
+// Arrivals-screen fallback. Search service dates directly until the requested
+// few calls are found. This avoids widening the agency-wide stop-info scan,
+// which runs for every stop on the list. CT/SM stop at their bundled feed end;
+// recurring commuter schedules have a bounded 30-day holiday/calendar search.
+function getNextScheduledArrivals(agency, code, now, limit, physicalStop, onlyLine) {
+  var specialized251 = agency === "SM" && data.samtrans251.stops[String(code)] &&
+    (!onlyLine || onlyLine === "251");
+  if (bundled.supportsAgency(agency) && bundled.hasStop(agency, code) && !specialized251) {
+    return bundled.getArrivals(agency, code, now, limit, onlyLine);
+  }
+  if (agency === "BA") ensureBartIndex();
+  limit = Math.max(1, Math.min(10, limit || 3));
+  var firstDate = new Date(now);
+  firstDate.setHours(0, 0, 0, 0);
+  firstDate.setDate(firstDate.getDate() - 1); // includes >24:00 service calls
+  var lastKey = agency === "CT" ? data.feedEnd :
+    (agency === "SM" ? data.samtrans251.feedEnd :
+      (agency === "BA" ? bartEndByStop[String(code)] : null));
+  var maxDays = lastKey ? 400 : 30;
+  var out = specialized251 && !onlyLine
+    ? bundled.getArrivals(agency, code, now, limit).filter(function (a) { return a.line !== "251"; })
+    : [];
+  for (var offset = 0; offset < maxDays; offset++) {
+    var date = new Date(firstDate);
+    date.setDate(date.getDate() + offset);
+    if (lastKey && dateKey(date) > lastKey) break;
+    var dayCalls;
+    if (agency === "BA") {
+      dayCalls = bartArrivalsForDate(code, now, date);
+    } else if (agency === "CT") {
+      dayCalls = caltrainArrivalsForDate(code, now, date);
+    } else if (agency === "SM") {
+      dayCalls = samtransServiceTimes(code, date.getTime());
+    } else {
+      dayCalls = physicalStop
+        ? getStopServiceTimes(agency, code, date.getTime())
+        : getServiceTimes(agency, code, date.getTime());
+    }
+    for (var i = 0; i < dayCalls.length; i++) {
+      if (dayCalls[i].when >= now - 60000) out.push(dayCalls[i]);
+    }
+    out.sort(function (a, b) { return a.when - b.when; });
+    var nextDay = new Date(date);
+    nextDay.setDate(nextDay.getDate() + 1);
+    if (out.length >= limit && out[limit - 1].when < nextDay.getTime()) return out.slice(0, limit);
+  }
+  out.sort(function (a, b) { return a.when - b.when; });
+  return out.slice(0, limit);
+}
+
+function bartArrivalsForDate(code, now, serviceDate) {
+  var key = dateKey(serviceDate);
+  var out = [];
+  var trips = bartTripsByStop[String(code)];
+  if (!trips) return out;
+  for (var i = 0; i < trips.length; i++) {
+    var trip = trips[i];
+    var route = bartData.routes[trip[1]];
+    var pattern = bartData.patterns[trip[3]];
+    if (!route || !pattern || route[1] !== String(code).slice(-1)) continue;
+    var stopIndex = pattern.indexOf(String(code).slice(0, -2));
+    if (stopIndex < 0 || stopIndex === pattern.length - 1) continue;
+    var service = bartData.services[trip[2]];
+    var exception = service[3][key];
+    var runs = exception !== undefined ? exception === 1 :
+      key >= service[1] && key <= service[2] &&
+      !!(service[0] & (1 << ((serviceDate.getDay() + 6) % 7)));
+    if (!runs) continue;
+    var when = bartServiceTime(serviceDate, trip[4][stopIndex]);
+    if (when < now - 60000) continue;
+    var terminal = bartData.stations[pattern[pattern.length - 1]];
+    var arrival = {
+      line: route[0], dest: terminal ? terminal[0] : route[2],
+      when: when, s: 1, v: trip[0]
+    };
+    var color = /^(green|yellow|red|orange|blue)$/i.exec(route[0]);
+    if (color) arrival.k = color[1].charAt(0).toLowerCase();
+    out.push(arrival);
+  }
+  out.sort(function (a, b) { return a.when - b.when; });
+  return out;
+}
+
+function caltrainArrivalsForDate(code, now, serviceDate) {
+  var stop = data.ct[String(code)];
+  var key = dateKey(serviceDate);
+  if (!stop || !inRange(key, data.feedStart, data.feedEnd)) return [];
+  var day = serviceType("CT", serviceDate);
+  if (day === "closed") return [];
+  var out = [];
+  for (var p = 0; p < stop[3].length; p++) {
+    var pattern = stop[3][p];
+    var times = day === "special" ? pattern[4] :
+      (day === "weekend" ? pattern[3] : pattern[2]);
+    for (var t = 0; t < times.length; t++) {
+      var when = eventTime(serviceDate, times[t]);
+      if (when < now - 60000) continue;
+      var kind = day === "special" ? "special" :
+        (day === "weekend" ? "weekend" : "weekday");
+      var arrival = { line: pattern[0], dest: pattern[1], when: when, s: 1 };
+      var trainNo = caltrainTrainNumberAtStopTime(code, kind, times[t]);
+      if (trainNo) {
+        arrival.t = trainNo;
+        arrival.h = scheduledClockTime(when);
+      }
+      out.push(arrival);
+    }
+  }
+  return out;
+}
+
+function destinationKey(arrival) {
+  return String(arrival.dest || "").toLowerCase()
+    .replace(/\bstreet\b/g, "st")
+    .replace(/\bavenue\b/g, "ave")
+    .replace(/\bboulevard\b/g, "blvd")
+    .replace(/\bdrive\b/g, "dr")
+    .replace(/\broad\b/g, "rd")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function routeKey(arrival) {
+  return arrival.line + ":" + destinationKey(arrival);
+}
+
+function sameRoute(a, b) {
+  if (a.line !== b.line) return false;
+  var x = destinationKey(a), y = destinationKey(b);
+  return !x || !y || x === y ||
+    (x.length >= 5 && y.indexOf(x) === 0) || (y.length >= 5 && x.indexOf(y) === 0);
+}
+
+function matchingDirection(a, b) {
+  var aDir = a.dir || a.direction || "";
+  var bDir = b.dir || b.direction || "";
+  return !aDir || !bDir || String(aDir) === String(bDir);
+}
+
+function sameVehicleNearServiceTime(arrival, candidate) {
+  var aimed = Number(arrival.scheduledWhen || arrival.q);
+  if (isFinite(aimed)) return Math.abs(candidate.when - aimed) <= 60000;
+  return Math.abs(candidate.when - arrival.when) <= 6 * 60 * 60000;
+}
+
+function canonicalDestination(a, b) {
+  var left = String(a.dest || "");
+  var right = String(b.dest || "");
+  if (!left || !right || !sameRoute(a, b)) return "";
+  var fuller = left.length >= right.length ? left : right;
+  var shorter = left.length >= right.length ? right : left;
+  var opts = { width: 142, bold: false, maxBytes: 24, aliases: [shorter] };
+  if (displayNames.fitsName(fuller, opts)) return fuller;
+  var fitted = displayNames.fitName(fuller, opts);
+  return fitted && displayNames.fitsName(fitted, opts) ? fitted : "";
+}
+
+function candidateForLive(arrival, scheduled, matched) {
+  // Provider trip ids (BART) and train numbers (Caltrain) are stronger than
+  // headsign text, which commonly differs between SIRI and GTFS.
+  for (var i = 0; i < scheduled.length; i++) {
+    var candidate = scheduled[i];
+    if (matched[i] || !matchingDirection(arrival, candidate)) continue;
+    if (arrival.v && candidate.v && String(arrival.v) === String(candidate.v)) {
+      // A GTFS trip id recurs on each service day. Keep the ID authoritative
+      // for delayed predictions, but do not match tomorrow's same trip.
+      if (Math.abs(candidate.when - arrival.when) <= 6 * 60 * 60000) return i;
+      continue;
+    }
+    if (!sameVehicleNearServiceTime(arrival, candidate)) continue;
+    if (arrival.t && candidate.t && String(arrival.t) === String(candidate.t)) return i;
+  }
+
+  if (!arrival.line) return -1;
+  var anchor = arrival.scheduledWhen || arrival.q;
+  if (isFinite(anchor)) {
+    var anchored = [];
+    for (var j = 0; j < scheduled.length; j++) {
+      var aimedCandidate = scheduled[j];
+      if (aimedCandidate.line !== arrival.line || !matchingDirection(arrival, aimedCandidate) ||
+          Math.floor(aimedCandidate.when / 60000) !== Math.floor(anchor / 60000)) continue;
+      if (!matched[j]) anchored.push(j);
+    }
+    // Bundled feeds store times at minute precision. Prefer that same service
+    // minute before accepting an adjacent call inside the inclusive ±60s
+    // window; otherwise two consecutive trips with one headsign look equal.
+    if (!anchored.length) {
+      for (var j2 = 0; j2 < scheduled.length; j2++) {
+        var adjacent = scheduled[j2];
+        if (adjacent.line === arrival.line && matchingDirection(arrival, adjacent) &&
+            Math.abs(adjacent.when - anchor) <= 60000 && !matched[j2]) anchored.push(j2);
+      }
+    }
+    // Aimed time is an authoritative trip anchor. Permit a provider headsign
+    // alias only when it identifies one scheduled call on this line/direction.
+    if (anchored.length > 1) {
+      var destinationMatch = -1;
+      var destinationMatches = 0;
+      for (var m = 0; m < anchored.length; m++) {
+        var anchoredCandidate = scheduled[anchored[m]];
+        if (arrival.dest && anchoredCandidate.dest && sameRoute(arrival, anchoredCandidate)) {
+          destinationMatch = anchored[m];
+          destinationMatches++;
+        }
+      }
+      if (destinationMatches === 1) anchored = destinationMatch;
+      else return -1;
+    } else if (anchored.length === 1) {
+      anchored = anchored[0];
+    } else {
+      anchored = -1;
+    }
+    return anchored >= 0 ? anchored : -1;
+  }
+
+  var best = -1;
+  var bestDiff = Infinity;
+  var secondDiff = Infinity;
+  for (var k = 0; k < scheduled.length; k++) {
+    var candidateByDest = scheduled[k];
+    if (matched[k] || candidateByDest.line !== arrival.line ||
+        !matchingDirection(arrival, candidateByDest) || !sameRoute(arrival, candidateByDest)) continue;
+    var diff = Math.abs(candidateByDest.when - arrival.when);
+    if (diff < bestDiff) { secondDiff = bestDiff; bestDiff = diff; best = k; }
+    else if (diff < secondDiff) secondDiff = diff;
+  }
+  return best >= 0 && bestDiff <= 5 * 60000 && secondDiff - bestDiff > 90000
+    ? best : -1;
+}
+
+function annotateScheduleMatches(arrivals, scheduled) {
   var matched = {};
   arrivals.forEach(function (arrival) {
-    var best = -1;
-    var bestDiff = Infinity;
-    scheduled.forEach(function (candidate, i) {
-      if (matched[i]) return;
-      if (arrival.t && candidate.t) {
-        if (arrival.t !== candidate.t) return;
-      } else if (arrival.line !== candidate.line) return;
-      var diff = Math.abs((arrival.scheduledWhen || arrival.q || arrival.when) - candidate.when);
-      if (diff < bestDiff) { best = i; bestDiff = diff; }
-    });
-    if (best >= 0 && ((arrival.t && arrival.t === scheduled[best].t) ||
-        bestDiff <= 5 * 60000)) matched[best] = true;
+    var i = candidateForLive(arrival, scheduled, matched);
+    if (i < 0) return;
+    matched[i] = true;
+    var scheduleWhen = scheduled[i].when;
+    var liveKey = destinationKey(arrival);
+    var scheduledKey = destinationKey(scheduled[i]);
+    var canonical = canonicalDestination(arrival, scheduled[i]);
+    if (canonical) {
+      // Keep both departures on the same pin identity while retaining the
+      // original GTFS headsign for the phone's route-map lookup.
+      var mapDest = scheduled[i].rawDest || scheduled[i].dest;
+      if (mapDest && mapDest !== canonical) arrival.rawDest = mapDest;
+      arrival.dest = canonical;
+      scheduled[i].dest = canonical;
+      for (var j = 0; j < scheduled.length; j++) {
+        var relatedScheduleKey = destinationKey(scheduled[j]);
+        if (scheduled[j].line === scheduled[i].line && scheduled[j].dest &&
+            matchingDirection(scheduled[i], scheduled[j]) &&
+            (relatedScheduleKey === liveKey || relatedScheduleKey === scheduledKey)) {
+          scheduled[j].dest = canonical;
+        }
+      }
+      for (var k = 0; k < arrivals.length; k++) {
+        var relatedLiveKey = destinationKey(arrivals[k]);
+        if (arrivals[k].line === arrival.line && arrivals[k].dest &&
+            matchingDirection(arrival, arrivals[k]) &&
+            (relatedLiveKey === liveKey || relatedLiveKey === scheduledKey)) {
+          arrivals[k].dest = canonical;
+          if (mapDest && mapDest !== canonical) arrivals[k].rawDest = mapDest;
+        }
+      }
+    }
+    if (!arrival.s && (arrival.q || Math.abs(arrival.when - scheduleWhen) > 120000)) {
+      // Keep an authoritative aimed/previous q (which may include seconds)
+      // instead of replacing it with a minute-floored GTFS value.
+      if (!arrival.q && isFinite(arrival.scheduledWhen) &&
+          Math.abs(arrival.scheduledWhen - scheduleWhen) <= 60000) {
+        arrival.q = arrival.scheduledWhen;
+      } else if (!arrival.q) {
+        arrival.q = scheduleWhen;
+      }
+    }
   });
+  return matched;
+}
+
+function supplementArrivals(arrivals, scheduled, limit, agency) {
+  var result = arrivals.slice();
+  var matched = annotateScheduleMatches(arrivals, scheduled);
+  var counts = {};
+  arrivals.forEach(function (arrival) {
+    var key = routeKey(arrival);
+    counts[key] = (counts[key] || 0) + 1;
+  });
+  var hasLive = arrivals.some(function (arrival) { return !arrival.s; });
   for (var i = 0; i < scheduled.length && result.length < limit; i++) {
     var candidate = scheduled[i];
-    if (matched[i] || (agency !== "CT" && hasLive && (counts[candidate.line] || 0) >= 3)) continue;
+    var key = routeKey(candidate);
+    if (matched[i] || (agency !== "CT" && hasLive && (counts[key] || 0) >= 3)) continue;
     result.push(candidate);
-    counts[candidate.line] = (counts[candidate.line] || 0) + 1;
+    counts[key] = (counts[key] || 0) + 1;
   }
   result.sort(function (a, b) { return a.when - b.when; });
   return result;
@@ -340,14 +616,46 @@ function hasArrivalsWithin(agency, code, now, horizonMs) {
 }
 
 function hasScheduleFallback(agency, code) {
+  if (agency === "BA") {
+    ensureBartIndex();
+    return !!bartLinesByStop[String(code)];
+  }
   if (agency === "CT") return !!data.ct[String(code)];
-  if (agency === "SM") return !!data.samtrans251.stops[String(code)];
+  if (bundled.supportsAgency(agency)) return bundled.hasStop(agency, code) ||
+    (agency === "SM" && !!data.samtrans251.stops[String(code)]);
   var route = data.commute[agency];
   if (!route) return false;
   var codes = commuteStopGroup(agency, code);
   return route.stops.some(function (stop) {
     return codes.indexOf(String(stop[0])) >= 0;
   });
+}
+
+function getKnownLines(agency, code) {
+  var lines = bundled.knownLines(agency, code);
+  if (agency === "BA") {
+    ensureBartIndex();
+    return (bartLinesByStop[String(code)] || []).slice();
+  } else if (agency === "CT") {
+    var ct = data.ct[String(code)];
+    if (ct) ct[3].forEach(function (pattern) {
+      if (pattern[0] && lines.indexOf(pattern[0]) < 0) lines.push(pattern[0]);
+    });
+  } else if (agency === "SM") {
+    if (data.samtrans251.stops[String(code)] && lines.indexOf("251") < 0) lines.push("251");
+  } else {
+    var route = data.commute[agency];
+    if (route) {
+      var codes = commuteStopGroup(agency, code);
+      route.stops.forEach(function (stop) {
+        if (codes.indexOf(String(stop[0])) < 0) return;
+        (stop[6] || []).forEach(function (line) {
+          if (line && lines.indexOf(line) < 0) lines.push(line);
+        });
+      });
+    }
+  }
+  return lines;
 }
 
 function hasScheduleCoverage(agency, now) {
@@ -358,6 +666,10 @@ function hasScheduleCoverage(agency, now) {
 }
 
 function fallbackStopCodes(agency) {
+  if (agency === "BA") {
+    ensureBartIndex();
+    return Object.keys(bartLinesByStop);
+  }
   if (agency === "CT") return Object.keys(data.ct);
   if (agency === "SM") return Object.keys(data.samtrans251.stops);
   return [];
@@ -386,17 +698,27 @@ function commuteStops(agency) {
   });
 }
 
-function commuteStopInfo(agency, cb) {
+function commuteStopInfo(agency, cb, liveForCode) {
   var route = data.commute[agency];
   var map = {};
-  var now = Date.now();
   if (route) {
     commuteDisplayStops(agency).forEach(function (stop) {
-      if (hasArrivalsWithin(agency, stop.code, now)) {
-        stop.codes.forEach(function (code) {
-          map[code] = { dirs: [], lines: [] };
+      var liveTimes = [];
+      var liveKnown = stop.codes.length > 0;
+      stop.codes.forEach(function (code) {
+        var live = liveForCode ? liveForCode(code) : null;
+        if (!live || !live.known || !Array.isArray(live.times)) liveKnown = false;
+        else live.times.forEach(function (when) {
+          if (liveTimes.indexOf(when) < 0) liveTimes.push(when);
         });
-      }
+      });
+      stop.codes.forEach(function (code) {
+        map[code] = {
+          dirs: [], lines: getKnownLines(agency, code),
+          liveTimes: liveTimes,
+          liveKnown: liveKnown
+        };
+      });
     });
   }
   cb(null, map);
@@ -406,7 +728,9 @@ module.exports = {
   data: data,
   serviceType: serviceType,
   getArrivals: getArrivals,
+  getNextScheduledArrivals: getNextScheduledArrivals,
   supplementArrivals: supplementArrivals,
+  annotateScheduleMatches: annotateScheduleMatches,
   getServiceTimes: getServiceTimes,
   getStopArrivals: getStopArrivals,
   hasArrivalsWithin: hasArrivalsWithin,
@@ -415,6 +739,7 @@ module.exports = {
   fallbackStopCodes: fallbackStopCodes,
   nearestScheduledTime: nearestScheduledTime,
   scheduleLookaheadMs: SCHEDULE_LOOKAHEAD_MS,
+  bartServiceTime: bartServiceTime,
   caltrainTrainNumber: caltrainTrainNumber,
   caltrainTrainNumberAtTime: caltrainTrainNumberAtTime,
   caltrainScheduledTime: caltrainScheduledTime,
@@ -422,5 +747,7 @@ module.exports = {
   commuteStops: commuteStops,
   commuteDisplayStops: commuteDisplayStops,
   commuteStopGroup: commuteStopGroup,
-  commuteStopInfo: commuteStopInfo
+  commuteStopInfo: commuteStopInfo,
+  hasBundledSchedule: bundled.supportsAgency,
+  getKnownLines: getKnownLines
 };

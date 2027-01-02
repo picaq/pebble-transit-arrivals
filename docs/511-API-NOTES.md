@@ -131,8 +131,7 @@ does not treat the SIRI `VehicleRef` as a train number.
 
 For Caltrain list availability, only reliable `Expected*` values count as
 live predictions; an aimed time or a visit marked `PredictionInaccurate` uses
-the GTFS fallback. The stop-list status remains active when the next reliable
-live prediction or GTFS train is within 135 minutes. On the arrivals screen,
+the GTFS fallback. The stop-list status remains active when a reliable live prediction is due within 70 minutes. A schedule-only stop stays dimmed. On the arrivals screen,
 schedule-only minutes are gray in the left column; a reliable live prediction
 keeps its actual minute there and gets a gray aimed-time comparison after the
 route label only when the difference exceeds two minutes.
