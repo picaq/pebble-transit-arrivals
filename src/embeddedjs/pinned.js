@@ -27,14 +27,14 @@ const KEY = "pin.v1";
 // 1.2–1.6 KB of free chunk to parse.
 const MAX_ARRIVALS = 6;
 
-function readRecord(key) {
+export function readRecord(key) {
   try {
     const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch (e) { return null; }
 }
 
-function writeRecord(key, value) {
+export function writeRecord(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; }
 }
 
@@ -84,9 +84,9 @@ export function loadPin() {
   };
 }
 
-export function clearPin() {
+export function clearRecord(key) {
   try {
-    localStorage.removeItem(KEY);
+    localStorage.removeItem(key);
     return true;
   } catch (e) {
     return false;

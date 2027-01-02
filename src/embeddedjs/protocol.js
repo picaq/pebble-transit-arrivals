@@ -238,74 +238,8 @@ export const protocol = {
    */
   onBeforeParse: null,
 
-  /**
-   * Ask the phone for the display-ready stop list (favorites + nearby). The
-   * phone owns favorites and takes the location fix itself. (The one-time
-   * legacy-favorites migration payload was removed 2026-07-12 — it completed
-   * on the only device this app runs on; the phone's `mig` import handler
-   * remains.) Resolves to { rows: [...] }.
-   */
-  nearbyStops(fresh) {
-    const body = { cmd: "nearby" };
-    if (fresh) body.fresh = 1;   // bypass the phone's instant stale reply
-    return request(body);
-  },
-
-  transitMap(body) {
-    return request(body);
-  },
-
-  agencies(code, want) {
-    const body = { cmd: "agencies" };
-    if (code !== undefined) { body.a = code; body.w = want; }
-    return request(body);
-  },
-
-  moreStops(off, page) {
-    return request({ cmd: "nearby", more: 1, off: off, page: page });
-  },
-
-  /**
-   * Ask the phone for live arrivals at one stop. limit raises how many the
-   * phone returns (watch "load more"). Resolves to { arrivals: [...] }.
-   */
-  arrivals(agency, stopCode, limit) {
-    const body = { cmd: "arrivals", agency, stop: stopCode };
-    if (limit) body.lim = limit;
-    return request(body);
-  },
-
-  /**
-   * Set a stop's favorite state on the phone. `want` is the state we are
-   * asking FOR (1 favorite, 0 unfavorite), not a flip: the phone applies it
-   * idempotently. A blind toggle trusted the watch's `f` flag, and a stale
-   * flag (the phone's rows cache used to serve pre-favorite rows for 3 min
-   * after a star) turned the user's "star it again" into a silent unstar.
-   * Resolves to { fav: 1|0 } (state after the write).
-   */
-  setFav(agency, code, name, want) {
-    return request({ cmd: "fav", a: agency, c: code, n: name, w: want });
-  },
-
-  /**
-   * Tell the phone which stop is pinned. `line` narrows it to one route;
-   * falsy means every route at the stop.
-   *
-   * Fire and forget: the watch keeps its own record (pinned.js), which is the
-   * copy that survives the phone being unreachable, so nothing waits on this.
-   * Returns NOTHING, and the rejection is swallowed here rather than left to
-   * the caller — see the note above `swallow`.
-   */
-  setPin(agency, code, name, line) {
-    const body = { cmd: "pin", a: agency, c: code, n: name };
-    if (line) body.l = line;
-    swallow(request(body));
-  },
-
-  /** Tell the phone to forget the pinned stop. Fire and forget, as setPin. */
-  clearPin() {
-    swallow(request({ cmd: "pin", clear: 1 }));
-  }
+  request,
+  send(body) { swallow(request(body)); }
 };
 
 export default protocol;

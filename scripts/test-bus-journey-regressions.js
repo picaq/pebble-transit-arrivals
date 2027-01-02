@@ -105,8 +105,33 @@ function testReached19StopPickerDefaultsForward() {
   assert.strictEqual(result.selected, upcoming);
 }
 
+function testLaterGpsStopConfirmsDestinationButScheduleDoesNot() {
+  var pattern = data.SF.patterns[56];
+  var codes = pattern[4].split(",");
+  var stops = unpack(pattern[6]);
+  var destination = codes.indexOf("14356");
+  var later = destination + 1;
+  var records = {};
+  global.localStorage = {
+    getItem: function (key) { return records[key] || null; },
+    setItem: function (key, value) { records[key] = value; }
+  };
+  var req = { a: "SF", pattern: 56, l: "19", c: "13452", track: 1, d: destination };
+  var now = 5000000;
+
+  frame(req, null, now);
+  assert.strictEqual(records["journey.arrived.v1"], undefined,
+    "schedule-only progress must not establish destination arrival");
+
+  var result = frame(req, fixAt(stops[later], now + 60000), now + 60000);
+  assert.ok(result.lastGps >= later, "the fix should confirm a stop after the destination");
+  assert.ok(records["journey.arrived.v1"],
+    "an accepted on-route fix at a later stop should establish destination arrival");
+}
+
 testReversed28RCallsAndLateArrival();
 testNearby19StopsKeepDestinationArrival();
 test251DestinationDefaultsAndBounds();
 testReached19StopPickerDefaultsForward();
+testLaterGpsStopConfirmsDestinationButScheduleDoesNot();
 process.stdout.write("Bus journey regressions passed.\n");

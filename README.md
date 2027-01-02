@@ -281,7 +281,7 @@ later to reopen the picker.
 Back cancels a change or returns from the geographic view to the tracking
 list. Back from that list stops tracking and shows “Tracking off” on the
 route diagram. Another Back leaves the diagram. The watch shows the estimated arrival
-and vibrates when GPS confirms the approach and arrival.
+and vibrates when GPS confirms the approach and arrival. Press Up and Back together to save the active journey and leave the app. Reopening resumes the trip when the phone connects. With a destination selected, the app returns to the stop list after GPS confirms arrival, at least seven minutes pass, and GPS confirms you have left the route.
 
 **Bus and Muni Metro tracking:** On a route diagram with “Hold Sel: track trip”,
 hold Select to follow your phone’s GPS along the displayed route. This works
