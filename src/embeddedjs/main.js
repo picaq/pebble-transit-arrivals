@@ -252,6 +252,7 @@ const NARROW_Y_SHIFT = 3;
 const ARRIVAL_TEXT_W = render.width - ARRIVAL_TEXT_X - 4;
 const ARRIVAL_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LIVE_WAIT_TEXT_W = render.getTextWidth(" · 129 min", fontSub);
+const LIST_LIVE_HORIZON_MS = 70 * 60000;
 const SCHEDULE_GAP = render.getTextWidth("M", fontLine);
 const SCHEDULE_MIN_W = render.getTextWidth("888", fontNarrow);
 const SCHEDULE_LINE_W = ARRIVAL_TEXT_W - SCHEDULE_GAP - SCHEDULE_MIN_W;
@@ -1460,7 +1461,8 @@ function pinRoute() {
 // ROUTE, moving it means moving to the next row with a different route or destination.
 function matchesArrival(arrival, line, detail) {
   return detail && arrival.t ? arrival.t === detail :
-    arrival.line === line && (!detail || arrival.p || arrival.dest === detail || arrival.x === detail ||
+    arrival.line === line && (!detail || (state.selLocked && arrival.p) ||
+      arrival.dest === detail || arrival.x === detail ||
       arrival.dest === state.selCanonicalDetail || arrival.x === state.selCanonicalDetail);
 }
 
@@ -1543,6 +1545,42 @@ function moveArrSel(dir) {
 function closeArrivals() {
   const checkRows = state.arrivals.length;
   const preservePages = state.paginated;
+  if (preservePages && state.stop) {
+    let row;
+    for (let i = 0; i < state.rows.length; i++) {
+      const candidate = state.rows[i];
+      if (candidate.a === state.stop.agency && candidate.c === state.stop.code) {
+        row = candidate;
+        break;
+      }
+    }
+    if (row) {
+      const now = Date.now();
+      let earliestLive = 0;
+      for (let i = 0; i < state.arrivals.length; i++) {
+        const arrival = state.arrivals[i];
+        if (!arrival.s && arrival.whenMs >= now - 60000 &&
+            arrival.whenMs <= now + LIST_LIVE_HORIZON_MS &&
+            (!earliestLive || arrival.whenMs < earliestLive)) earliestLive = arrival.whenMs;
+      }
+      if (earliestLive) {
+        // A successful stop page is fresher evidence than a stale list row.
+        // Update this one retained row in place so page/cursor state survives.
+        delete row.m;
+        row.s = row.s.replace(" · no arrivals", "");
+        row.w = Math.round(earliestLive / 1000);
+        delete row.waitMin;
+        delete row.waitText;
+        delete row.title;
+        delete row.subtitle;
+        delete row.token;
+        delete row.titleX;
+        delete row.tokenX;
+        delete row.agencyW;
+        delete row.waitX;
+      }
+    }
+  }
   stopRefreshTimer();
   state.mode = MODE_LIST;
   state.stop = null;

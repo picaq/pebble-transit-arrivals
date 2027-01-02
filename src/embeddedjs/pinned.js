@@ -91,6 +91,7 @@ export function loadPin() {
     if (x[7]) a.h = x[7];
     if (x[8]) a.u = x[8];
     if (x[9]) a.p = 1;
+    if (x[9] && p.x) a.x = p.x;
     arrivals.push(a);
   }
   return {

@@ -980,16 +980,19 @@ function serveArrivals(list, asof, agency) {
   for (var i = 0; i < list.length; i++) {
     var ms = list[i].when - now;
     if (ms < -60000) continue; // already gone
-    var rawDest = String(list[i].rawDest || list[i].dest || "");
-    var displayDest = cleanDest(agency, list[i].dest);
+    // `dest` may have been canonicalized against a timetable headsign. Keep
+    // that full identity for the watch even when the display name is fitted.
+    var fullDest = String(list[i].dest || list[i].rawDest || "");
+    var displayDest = cleanDest(agency, fullDest);
     var a = {
       line: list[i].line,
       dest: displayDest,
       min: Math.max(0, Math.round((list[i].when - (asof || now)) / 60000))
     };
-    // Keep the full timetable terminal for route matching when the watch gets
-    // a shortened display label. Only fallback rows pay for this extra field.
-    if (list[i].s && rawDest !== displayDest) a.x = rawDest;
+    // Keep the full terminal for route matching when the watch gets a
+    // shortened display label. Live and scheduled rows must share this
+    // identity so a pinned schedule route still matches after a live refresh.
+    if (fullDest !== displayDest) a.x = fullDest;
     if (a.min >= 130) a.whenMs = list[i].when;
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
     if (list[i].s) a.s = 1;
