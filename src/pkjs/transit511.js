@@ -1092,13 +1092,15 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
       if (cachedServed.length) {
         console.log("511: " + err.message + " — serving arrivals from " +
           Math.round((Date.now() - cached.ts) / 1000) + "s ago");
-        return cb(null, cachedServed, cached.ts, cached.complete === true);
+        // A cache fallback can keep positive live evidence visible, but an
+        // error is never proof that an older list ETA has no live vehicle.
+        return cb(null, cachedServed, cached.ts, false);
       }
     }
     var now = Date.now();
     var scheduled = withSchedule([], now);
     if (scheduled.length) return cb(null, scheduled, now, false);
-    if (cachedServed.length) return cb(null, cachedServed, cached.ts, cached.complete === true);
+    if (cachedServed.length) return cb(null, cachedServed, cached.ts, false);
     cb(err);
   }
 
