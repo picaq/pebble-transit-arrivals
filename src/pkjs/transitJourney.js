@@ -26,6 +26,11 @@ function numberTime(value) {
   return isFinite(n) ? n : NaN;
 }
 
+function confirmedDestinationArrival(source, selected, destination, atDestination) {
+  return source === "gps" && destination >= 0 && selected >= destination &&
+    (selected > destination || atDestination);
+}
+
 function stationName(code) {
   var raw = String((maps.CT.names || {})[String(code)] || code);
   var aliases = [];
@@ -284,7 +289,19 @@ function getJourney(req, fix, now) {
   var finalWhen = stops[stops.length - 1].when;
   var destinationIndex = req.d === undefined ? -1 : Number(req.d);
   var tripIdentity = ["CT", trainNo, originCode, Math.round(anchor), destinationIndex].join(":");
-  if (now > finalWhen + MAX_TRIP_AGE && !completion.arrivalTime(req, tripIdentity, now)) {
+  var projected = projectFix(fix, now);
+  var resumedAtDestination = false;
+  if (req.track && destinationIndex >= 0 && destinationIndex < stops.length &&
+      Math.floor(destinationIndex) === destinationIndex && projected.ok) {
+    var resumedGps = directionIndex(stops, projected.m, route.direction);
+    resumedAtDestination = confirmedDestinationArrival("gps", resumedGps.index,
+      destinationIndex, resumedGps.at);
+  }
+  var sessionStarted = numberTime(req.session);
+  var establishedSession = req.track && isFinite(sessionStarted) &&
+    sessionStarted <= finalWhen + MAX_TRIP_AGE;
+  if (now > finalWhen + MAX_TRIP_AGE && !establishedSession &&
+      !completion.arrivalTime(req, tripIdentity, now) && !resumedAtDestination) {
     throw new Error("Caltrain trip " + trainNo + " has already ended");
   }
 
@@ -296,7 +313,6 @@ function getJourney(req, fix, now) {
   }
   var delay = live ? live.delay : 0;
   var scheduled = scheduleIndex(stops, now, delay);
-  var projected = projectFix(fix, now);
   var selected = scheduled.index;
   var source = live ? "live" : "schedule";
   var state = scheduled.terminal && stops.length > 1 ? "terminal-forecast" :
@@ -423,8 +439,8 @@ function getJourney(req, fix, now) {
   if (req.s) response.progress.scheduleOnly = 1;
   if (lastGps !== undefined) response.lastGps = lastGps;
   var destinationArrived = destinationIndex >= 0 && destinationIndex < stops.length &&
-    source === "gps" && Math.abs(projected.m - stops[destinationIndex].m) <= ARRIVAL_RADIUS_M &&
-    projected.distance <= ARRIVAL_RADIUS_M;
+    confirmedDestinationArrival(source, selected, destinationIndex,
+      state === "at" || state === "terminal");
   var outsideRoute = !projected.ok && projected.reason === "offroute" &&
     projected.distance > Math.min(460, Math.max(220, Number(fix && fix.accuracy) * 3 + 120));
   var completionState = completion.update(req, now, destinationArrived, source === "gps" || outsideRoute,
@@ -434,7 +450,8 @@ function getJourney(req, fix, now) {
     delete response.nextCode;
   }
   if (!req.pick && req.d !== undefined && source === "gps") {
-    var arrived = selected > destination || (selected === destination && (state === "at" || state === "terminal"));
+    var arrived = confirmedDestinationArrival(source, selected, destination,
+      state === "at" || state === "terminal");
     var alert = arrived ? 2 : selected === destination && state === "enroute" ? 1 : 0;
     alert = upgradedAlert(req.alert, alert);
     if (alert) response.alert = alert;
@@ -770,13 +787,13 @@ function getBartJourney(req, fix, now) {
   if (source === "gps") response.lastGps = selected;
   if (!req.pick && source === "gps" && req.d !== undefined) {
     var alertDestination = Math.max(0, Math.min(stops.length - 1, Number(req.d)));
-    var alert = selected > alertDestination || (selected === alertDestination && gpsAt) ? 2 :
+    var alert = confirmedDestinationArrival(source, selected, alertDestination, gpsAt) ? 2 :
       (selected === alertDestination && selected > 0 ? 1 : 0);
     alert = upgradedAlert(req.alert, alert);
     if (alert) response.alert = alert;
   }
-  var bartDestinationArrived = destinationIndex >= 0 && source === "gps" && gpsAt &&
-    selected === destinationIndex;
+  var bartDestinationArrived = confirmedDestinationArrival(source, selected,
+    destinationIndex, gpsAt);
   var bartIdentity = ["BA", candidateTrip[0], origin, Math.round(anchor), destinationIndex].join(":");
   var bartCompletion = completion.update(req, now, bartDestinationArrived,
     gpsState === "gps" || gpsOutsideRoute, gpsOutsideRoute, bartIdentity);
@@ -814,5 +831,6 @@ function getBartJourney(req, fix, now) {
 module.exports = {
   getJourney: getJourney,
   getBartJourney: getBartJourney,
-  visualCodes: visualCodes
+  visualCodes: visualCodes,
+  confirmedDestinationArrival: confirmedDestinationArrival
 };
