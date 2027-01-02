@@ -42,27 +42,24 @@ export function writeRecord(key, value) {
 // reason the wire format uses them: this string is parsed on a 32 KB arena.
 //   { s: [agency, code, name, fav], t: fetchedAtMs, l: pinnedLine|0, d?: destination,
 //     a: [[line, displayDest, whenMs, colorCode, trainNumber, scheduledWhenMs,
-//          scheduleOnly, scheduledClock, scheduledTime, fullDest], …] }
+//          scheduleOnly, scheduledClock, selectedRoute], …], x?: fullDest }
 export function savePin(stop, arrivals, arrivalsAt, line, dest, selected) {
   const a = [];
   let selectedRouteSaved = false;
-  let identitySaved = false;
   for (let i = 0; i < arrivals.length && a.length < MAX_ARRIVALS; i++) {
     const x = arrivals[i];
     const selectedRoute = selected && (selected.t ? x.t === selected.t :
       x.line === line && (!dest || x.dest === dest));
     if (selectedRoute) selectedRouteSaved = true;
-    const fullDest = selectedRoute && !identitySaved ? selected.x || 0 : 0;
-    if (fullDest) identitySaved = true;
     const row = [x.line, x.dest, x.whenMs, x.k || 0, x.t || 0, x.q || 0,
-      x.s ? 1 : 0, x.h || 0, x.u || 0, fullDest];
+      x.s ? 1 : 0, x.h || 0, x.u || 0, selectedRoute ? 1 : 0];
     while (row.length > 3 && !row[row.length - 1]) row.pop();
     a.push(row);
   }
   if (selected && !selectedRouteSaved) {
     const row = [selected.line, selected.dest, selected.whenMs, selected.k || 0,
       selected.t || 0, selected.q || 0, selected.s ? 1 : 0, selected.h || 0,
-      selected.u || 0, selected.x || 0];
+      selected.u || 0, 1];
     while (row.length > 3 && !row[row.length - 1]) row.pop();
     if (a.length < MAX_ARRIVALS) a.push(row);
     else a[a.length - 1] = row;
@@ -72,9 +69,9 @@ export function savePin(stop, arrivals, arrivalsAt, line, dest, selected) {
       a[i] = earlier;
     }
   }
-  const savedDest = dest && selected && selected.x ? selected.x : dest;
+  const canonicalDest = dest && selected && selected.x ? selected.x : undefined;
   return writeRecord(KEY, { s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
-    t: arrivalsAt, l: line || 0, d: savedDest || undefined, a: a });
+    t: arrivalsAt, l: line || 0, d: dest || undefined, x: canonicalDest, a: a });
 }
 
 // Returns { stop, arrivals, arrivalsAt, line, dest } shaped exactly as main.js's
@@ -93,7 +90,7 @@ export function loadPin() {
     if (x[6]) a.s = 1;
     if (x[7]) a.h = x[7];
     if (x[8]) a.u = x[8];
-    if (x[9]) a.x = x[9];
+    if (x[9]) a.p = 1;
     arrivals.push(a);
   }
   return {
@@ -101,7 +98,8 @@ export function loadPin() {
     arrivals: arrivals,
     arrivalsAt: p.t || 0,
     line: p.l || 0,
-    dest: p.d
+    dest: p.d,
+    canonicalDest: p.x
   };
 }
 

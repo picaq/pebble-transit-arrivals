@@ -389,6 +389,7 @@ const state = {
                               // without waiting out the 15 s request timeout
   arrTop: 0,                   // first visible arrival (scroll window)
   selDetail: "",
+  selCanonicalDetail: "",    // full timetable headsign paired with the display alias
   selLine: "",                // the route the cursor is on, "" = no cursor. This,
                               // not arrSel, is what draw() compares against: the
                               // cursor picks a ROUTE, and a route arrives more
@@ -1204,6 +1205,7 @@ function restorePinArrivals(pin, locked) {
   if (locked && pin.line) {
     state.selLine = pin.line;
     state.selDetail = pin.dest || "";
+    state.selCanonicalDetail = pin.canonicalDest || "";
     state.selLocked = true;
     restoreSelection();
   }
@@ -1423,7 +1425,6 @@ function pinRoute() {
   if (!stop) return;
   const selected = state.arrivals[state.arrSel];
   const dest = stop.agency === "CT" ? undefined : state.selDetail;
-  const canonicalDest = dest && selected && selected.x || dest;
   if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0, dest,
       selected)) {
     state.pinMsg = "Pin unchanged";
@@ -1434,7 +1435,8 @@ function pinRoute() {
   // but Up and Down go back to scrolling. Select NEVER exits the app — pinning
   // and leaving are separate acts (Up+Back leaves).
   state.selLocked = true;
-  state.selDetail = canonicalDest || "";
+  state.selDetail = dest || "";
+  state.selCanonicalDetail = selected && selected.x || "";
   state.pinMsg = "Pinned";
   // Tell the phone too, so its own record matches; nothing depends on the
   // answer, so do not hold anything open for it.
@@ -1458,7 +1460,8 @@ function pinRoute() {
 // ROUTE, moving it means moving to the next row with a different route or destination.
 function matchesArrival(arrival, line, detail) {
   return detail && arrival.t ? arrival.t === detail :
-    arrival.line === line && (!detail || arrival.dest === detail || arrival.x === detail);
+    arrival.line === line && (!detail || arrival.p || arrival.dest === detail || arrival.x === detail ||
+      arrival.dest === state.selCanonicalDetail || arrival.x === state.selCanonicalDetail);
 }
 
 function restoreSelection() {
@@ -1479,6 +1482,7 @@ function setArrSel(i) {
     state.arrSel = -1;
     state.selLine = "";
     state.selDetail = "";
+    state.selCanonicalDetail = "";
     state.selLocked = false;
     return;
   }
@@ -1486,6 +1490,7 @@ function setArrSel(i) {
   state.selLine = state.arrivals[i].line;
   const arrival = state.arrivals[i];
   state.selDetail = arrival.t ? (state.selLocked ? "" : arrival.t) : arrival.dest;
+  state.selCanonicalDetail = arrival.x || (state.selLocked ? state.selCanonicalDetail : "");
   state.arrTop = scrollTop(state.arrSel, state.arrTop, VISIBLE_ARRIVALS);
 }
 
@@ -1770,7 +1775,7 @@ function openMap() {
     if (arrival) {
       req.c = state.stop.code;
       req.l = arrival.line;
-      req.dest = arrival.x || arrival.dest;
+      req.dest = arrival.x || state.selCanonicalDetail || arrival.dest;
       req.t = arrival.t;
       req.v = arrival.v;
       req.at = arrival.whenMs;
