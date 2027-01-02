@@ -250,7 +250,6 @@ const NOW_W_OFFSET = render.getTextWidth("No", fontNarrow);
 // any 3-digit (>99) wait, the only two cases that use fontNarrow here.
 const NARROW_Y_SHIFT = 3;
 const ARRIVAL_TEXT_W = render.width - ARRIVAL_TEXT_X - 4;
-const ARRIVAL_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LIVE_WAIT_TEXT_W = render.getTextWidth(" · 129 min", fontSub);
 const LIST_LIVE_HORIZON_MS = 70 * 60000;
 const SCHEDULE_GAP = render.getTextWidth("M", fontLine);
@@ -518,7 +517,7 @@ function updateLiveWaits(rows, now) {
       delete row.title;
       delete row.subtitle;
     } else {
-      row.waitText = minutes >= 130 ? " · " + clockText(due) :
+      row.waitText = minutes >= 130 ? " · " + clockText(due, true) :
         minutes ? " · " + minutes + " min" : " · Now";
     }
   }
@@ -988,29 +987,28 @@ function updateClock() {
 // (see tickArrivals). state.arrivalsAt must be stamped BEFORE this runs — the
 // phone's `min` is relative to when it served, i.e. ~now, so whenMs reconstructs
 // the same absolute instant the phone computed it from (serveArrivals, phone).
-function clockText(ms) {
+function clockText(ms, fullDay) {
   const date = new Date(ms);
   const min = date.getMinutes();
-  return (date.getHours() % 12 || 12) + ":" + (min < 10 ? "0" + min : min);
+  return (fullDay ? date.getHours() : date.getHours() % 12 || 12) + ":" + (min < 10 ? "0" + min : min);
 }
 
 function minuteText(min, when) {
-  return min <= 0 ? "Now" : min >= 130 ? clockText(when) : String(min);
+  return min <= 0 ? "Now" : min >= 130 ? clockText(when, true) : String(min);
 }
 
 function arrivalDayText(when, now) {
   const date = new Date(when);
   const today = new Date(now);
-  return date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
-    ? "" : ARRIVAL_DAY_NAMES[date.getDay()];
+  return localDayKey(date) === localDayKey(today) ? "" :
+    (date.getMonth() + 1) + "/" + date.getDate();
 }
 
 function localDayKey(date) {
   return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
 }
 
-// Refresh weekday hints only when the local date changes, so a timetable kept
+// Refresh date hints only when the local date changes, so a timetable kept
 // open through midnight moves tomorrow's calls to today without Date churn on
 // every minute tick.
 function updateArrivalDays(now) {
@@ -1020,10 +1018,7 @@ function updateArrivalDays(now) {
   state.arrivalsDayKey = dayKey;
   for (let i = 0; i < state.arrivals.length; i++) {
     const arrival = state.arrivals[i];
-    const date = new Date(arrival.whenMs);
-    arrival.dayStr = date.getFullYear() === today.getFullYear() &&
-      date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
-      ? "" : ARRIVAL_DAY_NAMES[date.getDay()];
+    arrival.dayStr = arrivalDayText(arrival.whenMs, now);
   }
 }
 
