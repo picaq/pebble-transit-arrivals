@@ -812,7 +812,10 @@ function linesSuffix(info) {
   var codes = info.lines.slice().sort(compareLineCodes);
   var lines = "";
   for (var i = 0; i < codes.length; i++) {
-    var next = lines ? lines + "," + codes[i] : codes[i];
+    // Keep provider and arrivals-screen labels canonical; these short forms
+    // are only for the compact stop-list subtitle.
+    var label = codes[i] === "Express" ? "Exp" : codes[i];
+    var next = lines ? lines + "," + label : label;
     if (next.length > LINES_CHAR_BUDGET) break;
     lines = next;
   }
@@ -821,7 +824,12 @@ function linesSuffix(info) {
 
 function dirLinesSuffix(info) {
   if (!info) return "";
-  return (info.dirs.length ? " · " + info.dirs.slice(0, 2).join("/") : "") + linesSuffix(info);
+  var dirs = "";
+  for (var i = 0; i < info.dirs.length && i < 2; i++) {
+    var direction = info.dirs[i] === "IB" ? "I" : info.dirs[i] === "OB" ? "O" : info.dirs[i];
+    dirs += (dirs ? "/" : "") + direction;
+  }
+  return (dirs ? " · " + dirs : "") + linesSuffix(info);
 }
 
 function noArrivalSubtitle(agency, dist, info) {
