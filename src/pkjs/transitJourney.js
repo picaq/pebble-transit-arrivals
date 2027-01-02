@@ -487,10 +487,6 @@ function serviceRuns(service, date) {
   return !!(service[0] & (1 << ((date.getDay() + 6) % 7)));
 }
 
-function bartTime(date, seconds) {
-  return date.getTime() + seconds * 1000;
-}
-
 function sameDestination(a, b) {
   function clean(value) {
     return String(value || "").toLowerCase().replace(/\bn\s+(?=san\s+jose\b)/g, "north ").replace(/intl/g, "international")
@@ -553,7 +549,7 @@ function getBartJourney(req, fix, now) {
     var closest = Infinity;
     for (var di = 0; di < dateChoices.length; di++) {
       if (!serviceRuns(service, dateChoices[di])) continue;
-      var exactAt = bartTime(dateChoices[di], exact[4][candidateIndex]);
+      var exactAt = schedule.bartServiceTime(dateChoices[di], exact[4][candidateIndex]);
       if (Math.abs(exactAt - anchor) < closest) {
         closest = Math.abs(exactAt - anchor);
         candidateDate = dateChoices[di];
@@ -574,7 +570,7 @@ function getBartJourney(req, fix, now) {
       var active = bartData.services[trip[2]];
       for (var dj = 0; dj < dateChoices.length; dj++) {
         if (!serviceRuns(active, dateChoices[dj])) continue;
-        var scheduled = bartTime(dateChoices[dj], trip[4][atIndex]);
+        var scheduled = schedule.bartServiceTime(dateChoices[dj], trip[4][atIndex]);
         var distance = Math.abs(scheduled - anchor);
         if (distance < bestDistance) {
           secondDistance = bestDistance;
@@ -604,7 +600,7 @@ function getBartJourney(req, fix, now) {
     if (!info) continue;
     stops.push({
       code: code + "-" + route[1], name: info[0], lat: info[1], lon: info[2],
-      when: bartTime(candidateDate, times[si])
+      when: schedule.bartServiceTime(candidateDate, times[si])
     });
   }
   if (!stops.length) throw new Error("BART trip has no remaining stops");

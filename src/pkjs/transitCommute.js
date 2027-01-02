@@ -276,13 +276,10 @@ function getAgencyArrivals(agency, stopCode, limit, now, cb, predictionsOnly) {
     getJSON(pathURL(path), function (err, body) {
       if (err) return done(err, []);
       var rows = parseRTPIArrivals(agency, code, Date.now(), body);
-      var live = rows.filter(function (row) { return !row.s; }).length;
-      if (live) {
-        liveSeen[agency + ":" + code] = {
-          ts: Date.now(), times: rows.filter(function (row) { return !row.s; })
-            .map(function (row) { return row.when; })
-        };
-      }
+      var liveTimes = rows.filter(function (row) { return !row.s; })
+        .map(function (row) { return row.when; });
+      var live = liveTimes.length;
+      liveSeen[agency + ":" + code] = { ts: Date.now(), times: liveTimes };
       console.log(agency + " RTPI: " + live + " live, " + (rows.length - live) + " scheduled");
       done(null, rows);
     });
@@ -406,7 +403,8 @@ function getStopInfo(agency, apiKey, cb) {
   schedules.commuteStopInfo(agency, cb, function (code) {
     var observed = liveSeen[agency + ":" + code];
     return observed && Date.now() - observed.ts < 2 * 60000
-      ? observed.times.slice() : [];
+      ? { known: true, times: observed.times.slice() }
+      : { known: false, times: [] };
   });
 }
 

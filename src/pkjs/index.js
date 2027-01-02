@@ -840,6 +840,8 @@ function hasLiveWithin(info, now) {
 
 function noLiveKnown(agency, code, info, map) {
   if (!transit.stopInfoKnown(agency, code, map)) return false;
+  if ((agency === "HCC" || agency === "FCC") && (!info || info.liveKnown !== true)) return false;
+  if (info && info.liveKnown === false) return false;
   // Persisted pre-liveTimes maps cannot say whether an observed vehicle is
   // still inside the window. Keep them visually unknown until refreshed.
   if (info && !Array.isArray(info.liveTimes)) return false;
@@ -849,8 +851,9 @@ function noLiveKnown(agency, code, info, map) {
 function combineInfo(a, b) {
   if (!a) return b;
   if (!b) return a;
-  var out = { dirs: [], lines: [], liveTimes: [] };
+  var out = { dirs: [], lines: [], liveTimes: [], liveKnown: true };
   [a, b].forEach(function (source) {
+    if (source.liveKnown === false || !Array.isArray(source.liveTimes)) out.liveKnown = false;
     (source.dirs || []).forEach(function (v) {
       if (out.dirs.indexOf(v) < 0) out.dirs.push(v);
     });
