@@ -41,21 +41,28 @@ export function writeRecord(key, value) {
 // Short keys and positional arrays rather than named fields, for the same
 // reason the wire format uses them: this string is parsed on a 32 KB arena.
 //   { s: [agency, code, name, fav], t: fetchedAtMs, l: pinnedLine|0, d?: destination,
-//     a: [[line, dest, whenMs, colorCode, trainNumber, scheduledWhenMs, scheduleOnly, scheduledClock], …] }
+//     a: [[line, displayDest, whenMs, colorCode, trainNumber, scheduledWhenMs,
+//          scheduleOnly, scheduledClock, scheduledTime, fullDest], …] }
 export function savePin(stop, arrivals, arrivalsAt, line, dest, selected) {
   const a = [];
   let selectedRouteSaved = false;
+  let identitySaved = false;
   for (let i = 0; i < arrivals.length && a.length < MAX_ARRIVALS; i++) {
     const x = arrivals[i];
-    if (selected && (selected.t ? x.t === selected.t :
-        x.line === line && (!dest || x.dest === dest))) selectedRouteSaved = true;
-    const row = [x.line, x.dest, x.whenMs, x.k || 0, x.t || 0, x.q || 0, x.s ? 1 : 0, x.h || 0, x.u || 0];
+    const selectedRoute = selected && (selected.t ? x.t === selected.t :
+      x.line === line && (!dest || x.dest === dest));
+    if (selectedRoute) selectedRouteSaved = true;
+    const fullDest = selectedRoute && !identitySaved ? selected.x || 0 : 0;
+    if (fullDest) identitySaved = true;
+    const row = [x.line, x.dest, x.whenMs, x.k || 0, x.t || 0, x.q || 0,
+      x.s ? 1 : 0, x.h || 0, x.u || 0, fullDest];
     while (row.length > 3 && !row[row.length - 1]) row.pop();
     a.push(row);
   }
   if (selected && !selectedRouteSaved) {
     const row = [selected.line, selected.dest, selected.whenMs, selected.k || 0,
-      selected.t || 0, selected.q || 0, selected.s ? 1 : 0, selected.h || 0, selected.u || 0];
+      selected.t || 0, selected.q || 0, selected.s ? 1 : 0, selected.h || 0,
+      selected.u || 0, selected.x || 0];
     while (row.length > 3 && !row[row.length - 1]) row.pop();
     if (a.length < MAX_ARRIVALS) a.push(row);
     else a[a.length - 1] = row;
@@ -65,8 +72,9 @@ export function savePin(stop, arrivals, arrivalsAt, line, dest, selected) {
       a[i] = earlier;
     }
   }
+  const savedDest = dest && selected && selected.x ? selected.x : dest;
   return writeRecord(KEY, { s: [stop.agency, stop.code, stop.name, stop.fav ? 1 : 0],
-    t: arrivalsAt, l: line || 0, d: dest || undefined, a: a });
+    t: arrivalsAt, l: line || 0, d: savedDest || undefined, a: a });
 }
 
 // Returns { stop, arrivals, arrivalsAt, line, dest } shaped exactly as main.js's
@@ -85,6 +93,7 @@ export function loadPin() {
     if (x[6]) a.s = 1;
     if (x[7]) a.h = x[7];
     if (x[8]) a.u = x[8];
+    if (x[9]) a.x = x[9];
     arrivals.push(a);
   }
   return {
@@ -114,25 +123,28 @@ export function clearRecord(key) {
 // it lives on the phone, and with the link down the phone is not reachable at
 // all. It rescues GPS being off, not the link being down.
 //
-// So the watch keeps its own copy. Distances and subtitles are frozen at the
-// moment they were computed, which is exactly why the age is shown rather than
-// hidden — this is the list as it was, not the list as it is.
+// So the watch keeps its own copy. Distances and route text are frozen at the
+// moment they were computed; live waits use an absolute ETA and keep ticking
+// from the existing minute clock even when the phone is unavailable.
 const ROWS_KEY = "rows.v1";
 // Deliberately below the phone's 14-row page. Every row is two strings, and
 // this whole blob is stringified and parsed on a 32 KB arena that a rows
 // response already needs 1.2–1.6 KB of free chunk to parse. Eight rows is
-// more than a screenful and keeps the blob near 700 B. Raise it only against
+// more than a screenful and keeps the blob near 800 B with one optional ETA
+// second per live row. Raise it only against
 // the §F instrumentation on hardware.
 const ROWS_MAX = 8;
 
 // Positional arrays, same reasoning as the pinned record: this string is
 // parsed on the tiny arena.
-//   { t: savedAtMs, r: [[agency, code, name, sub, fav, dim], …] }
+//   { t: savedAtMs, r: [[agency, code, name, sub, fav, dim, favBlock, displayAgency, liveEtaSeconds], …] }
 export function saveRows(rows) {
   const r = [];
   for (let i = 0; i < rows.length && r.length < ROWS_MAX; i++) {
     const x = rows[i];
-    r.push([x.a, x.c, x.n, x.s, x.f ? 1 : 0, x.m ? 1 : 0, x.b ? 1 : 0, x.d || 0]);
+    const row = [x.a, x.c, x.n, x.s, x.f ? 1 : 0, x.m ? 1 : 0, x.b ? 1 : 0, x.d || 0];
+    if (x.w) row.push(x.w);
+    r.push(row);
   }
   if (!r.length) return;
   writeRecord(ROWS_KEY, { t: Date.now(), r: r });
@@ -153,6 +165,8 @@ export function loadRows() {
     if (x[5]) r.m = 1;
     if (x[6]) r.b = 1;
     if (x[7]) r.d = x[7];
+    if (x[8]) r.w = x[8];
+    else if (typeof r.s === "string") r.s = r.s.replace(/ · (?:\d+ min|Now)$/, "");
     rows.push(r);
   }
   return {

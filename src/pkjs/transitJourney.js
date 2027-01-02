@@ -533,18 +533,18 @@ function getBartJourney(req, fix, now) {
   var candidateIndex = -1;
   var candidateTime = NaN;
 
-  function routeMatches(trip, codes) {
+  function routeMatches(trip, codes, verifiedTripId) {
     var route = bartData.routes[trip[1]];
     if (!route || (line && route[0].toLowerCase() !== line.toLowerCase()) ||
         (direction && route[1] !== direction)) return -1;
     var terminal = codes.length && bartData.stations[codes[codes.length - 1]];
-    if (req.dest && terminal && !sameDestination(req.dest, terminal[0])) return -1;
+    if (!verifiedTripId && req.dest && terminal && !sameDestination(req.dest, terminal[0])) return -1;
     return codes.indexOf(station);
   }
 
   if (exact) {
     var exactCodes = bartData.patterns[exact[3]];
-    candidateIndex = routeMatches(exact, exactCodes);
+    candidateIndex = routeMatches(exact, exactCodes, true);
     if (candidateIndex < 0) exact = null;
   }
   if (exact) {

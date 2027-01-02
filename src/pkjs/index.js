@@ -224,7 +224,7 @@ function saveSettings(settings) {
 // cached — "load more" pages (buildMoreRows) are not, so a launch never
 // flashes a long list.
 var ROWS_CACHE_KEY = "rows.v2";
-var ROWS_CACHE_VERSION = 7;
+var ROWS_CACHE_VERSION = 8;
 var PAGE_SEEN_KEY = "pageSeen.v1";
 
 function listStopKey(agency, code) {
@@ -854,11 +854,9 @@ function noLiveKnown(agency, code, info, map) {
   return !nextLiveTime(info, agency, code, Date.now());
 }
 
-function liveMinuteSuffix(info, agency, code, now) {
+function liveArrivalTime(info, agency, code, now) {
   var time = nextLiveTime(info, agency, code, now);
-  if (!time) return "";
-  var minutes = Math.max(0, Math.round((time - now) / 60000));
-  return " · " + (minutes ? minutes + " min" : "Now");
+  return time ? Math.floor(time / 1000) : 0;
 }
 
 function combineInfo(a, b) {
@@ -1082,8 +1080,8 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
           s: noArr
             ? noArrivalSubtitle(shared ? "GCC" : rowAgency, dist, info)
             : (shared ? "GCC" : rowAgency) +
-              (dist !== undefined ? " · " + formatDistM(dist) : "") + dirLinesSuffix(info) +
-              liveMinuteSuffix(info, rowAgency, f.code, Date.now()),
+              (dist !== undefined ? " · " + formatDistM(dist) : "") + dirLinesSuffix(info),
+          w: noArr ? undefined : liveArrivalTime(info, rowAgency, f.code, Date.now()) || undefined,
           f: 1,
           // Rank (not display) distance: getFavoriteStatus divides a rail
           // stop by railRadiusX, so a starred station sorts among the
@@ -1145,7 +1143,8 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
             s: noArr
               ? noArrivalSubtitle(displayAgency, s.dist, info)
               : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-                dirLinesSuffix(info) + liveMinuteSuffix(info, s.agency, s.code, Date.now())
+                dirLinesSuffix(info),
+            w: noArr ? undefined : liveArrivalTime(info, s.agency, s.code, Date.now()) || undefined
         };
         if (s.displayAgency === "GCC") row.d = displayAgency;
         if (noArr) row.m = 1;
@@ -1297,7 +1296,8 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
             s: noArr
               ? noArrivalSubtitle(displayAgency, s.dist, info)
               : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-                dirLinesSuffix(info) + liveMinuteSuffix(info, s.agency, s.code, Date.now())
+                dirLinesSuffix(info),
+            w: noArr ? undefined : liveArrivalTime(info, s.agency, s.code, Date.now()) || undefined
           };
           if (s.displayAgency === "GCC") row.d = displayAgency;
           if (noArr) row.m = 1;
