@@ -379,6 +379,7 @@ const state = {
                               // reconstructed from its min at fetch), so the
                               // displayed minute is always round((whenMs-now)/60s):
                               // second-accurate, never drifting a whole minute.
+  arrivalsComplete: false,
   arrivalsDayKey: 0,          // local calendar date used by compact future-day labels
   offline: false,            // showing last-known arrivals (a refresh could not
                               // reach the network) — footers/redraw reflect it,
@@ -390,7 +391,7 @@ const state = {
                               // without waiting out the 15 s request timeout
   arrTop: 0,                   // first visible arrival (scroll window)
   selDetail: "",
-  selCanonicalDetail: "",    // full timetable headsign paired with the display alias
+  selCanonicalDetail: "",    // stable timetable identity paired with the display alias
   selLine: "",                // the route the cursor is on, "" = no cursor. This,
                               // not arrSel, is what draw() compares against: the
                               // cursor picks a ROUTE, and a route arrives more
@@ -1246,11 +1247,12 @@ function fetchMore() {
 
 function restorePinArrivals(pin, locked) {
   state.arrivalsAt = pin.arrivalsAt;
+  state.arrivalsComplete = false;
   state.arrivals = prepareArrivals(pin.arrivals);
   if (locked && pin.line) {
     state.selLine = pin.line;
     state.selDetail = pin.dest || "";
-    state.selCanonicalDetail = pin.canonicalDest || "";
+    state.selCanonicalDetail = pin.rawDest || pin.canonicalDest || "";
     state.selLocked = true;
     restoreSelection();
   }
@@ -1273,6 +1275,7 @@ function openArrivals(stop) {
   // of chunk space on a heap that crashes over less (playbook §B).
   fitVisibleRows(0);
   state.arrivals = [];
+  state.arrivalsComplete = false;
   state.offline = false;          // fresh stop — no stale data carried over
   state.arrTop = 0;               // top of the scroll window for this stop
   state.arrLimit = ARR_DEFAULT;   // reset "load more" growth per stop
@@ -1374,6 +1377,7 @@ function fetchArrivals() {
       // Data the phone had to reach into its own cache for is not live, and
       // the footer says so — same offline countdown, honestly labelled.
       state.offline = !!resp.asof && Date.now() - resp.asof > OFFLINE_STALE_MS;
+      state.arrivalsComplete = resp.lc === 1;
       state.arrivals = prepareArrivals(resp.arrivals || []);
       // Keep the scroll window valid if a refresh returned fewer rows.
       if (state.arrTop >= state.arrivals.length) state.arrTop = 0;
@@ -1483,7 +1487,7 @@ function pinRoute() {
   // and leaving are separate acts (Up+Back leaves).
   state.selLocked = true;
   state.selDetail = dest || "";
-  state.selCanonicalDetail = selected && selected.x || "";
+  state.selCanonicalDetail = selected && (selected.r || selected.x) || "";
   state.pinMsg = "Pinned";
   // Tell the phone too, so its own record matches; nothing depends on the
   // answer, so do not hold anything open for it.
@@ -1509,7 +1513,8 @@ function matchesArrival(arrival, line, detail) {
   return detail && arrival.t ? arrival.t === detail :
     arrival.line === line && (!detail || (state.selLocked && arrival.p) ||
       arrival.dest === detail || arrival.x === detail ||
-      arrival.dest === state.selCanonicalDetail || arrival.x === state.selCanonicalDetail);
+      arrival.dest === state.selCanonicalDetail || arrival.x === state.selCanonicalDetail ||
+      arrival.r === state.selCanonicalDetail);
 }
 
 function restoreSelection() {
@@ -1538,7 +1543,8 @@ function setArrSel(i) {
   state.selLine = state.arrivals[i].line;
   const arrival = state.arrivals[i];
   state.selDetail = arrival.t ? (state.selLocked ? "" : arrival.t) : arrival.dest;
-  state.selCanonicalDetail = arrival.x || (state.selLocked ? state.selCanonicalDetail : "");
+  state.selCanonicalDetail = arrival.r ||
+    (state.selLocked && state.selCanonicalDetail) || arrival.x || "";
   state.arrTop = scrollTop(state.arrSel, state.arrTop, VISIBLE_ARRIVALS);
 }
 
@@ -1617,6 +1623,13 @@ function closeArrivals() {
         delete row.m;
         row.s = row.s.replace(" · no arrivals", "");
         row.w = Math.round(earliestLive / 1000);
+      } else if (state.arrivalsComplete && !state.offline) {
+        delete row.w;
+        row.m = 1;
+        row.s = row.s || "";
+        if (row.s.indexOf(" · no arrivals") < 0) row.s += " · no arrivals";
+      }
+      if (earliestLive || (state.arrivalsComplete && !state.offline)) {
         delete row.waitMin;
         delete row.waitText;
         delete row.title;

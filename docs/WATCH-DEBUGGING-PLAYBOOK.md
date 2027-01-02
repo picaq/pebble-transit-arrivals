@@ -789,6 +789,14 @@ A stock scaffold reproduces it identically.
   not re-diagnose.** The emulator can therefore verify exactly two things:
   the install succeeds, and (by a human looking at the window) the first
   screen renders. Everything else needs real hardware.
+- **Confirmed again on SDK 4.33.1 / pebble-tool 5.5.1 (2027-01-02):** a
+  fresh stock Alloy project built and installed, but selecting it in Emery
+  QEMU displayed `Alloy: Fatal Error / memory full`. `pebble logs --emulator
+  emery` produced no log output during a 12-second capture. This happens
+  before any Transit Minute code is involved, so the emulator’s memory-full
+  screen cannot diagnose this app or validate a memory fix. A successful
+  install only confirms package transfer; runtime memory claims require the
+  real watch and its instrumentation capture.
 - **Do not try `--emulator basalt` for this app.** `targetPlatforms` is
   `["emery"]` and Alloy only supports emery/gabbro, so a basalt install
   fails with a bare “App install failed.” (verified 2026-07-07) — that

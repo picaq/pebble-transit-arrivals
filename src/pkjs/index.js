@@ -1492,7 +1492,7 @@ function handleRequest(req) {
       buildRows(req, lat, lon, settings, ageMin);
     });
   } else if (req.cmd === "arrivals") {
-    transit.getArrivals(req.agency, req.stop, settings.apiKey, req.lim || 6, function (err, arrivals, asof) {
+    transit.getArrivals(req.agency, req.stop, settings.apiKey, req.lim || 6, function (err, arrivals, asof, liveComplete) {
       if (err) return respond(req.id, { type: "error", message: err.message });
       respond(req.id, {
         type: "arrivals",
@@ -1502,6 +1502,7 @@ function handleRequest(req) {
         // from disk after a network failure still counts down truthfully
         // instead of restarting from the moment it happened to arrive.
         asof: asof || Date.now(),
+        lc: liveComplete ? 1 : 0,
         arrivals: arrivals
       });
     }, settings.agencies);

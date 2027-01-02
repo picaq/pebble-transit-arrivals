@@ -1076,9 +1076,11 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
   if (cached && Date.now() - cached.ts < ARRIVALS_TTL_MS && cached.lim >= limit) {
     var cachedServed = withSchedule(cached.list, cached.ts);
     if (cachedServed.length) {
-      return cb(null, cachedServed, cached.ts);
+      return cb(null, cachedServed, cached.ts, cached.complete === true);
     }
-    if (agency !== "CT" && !hasSchedule) return cb(null, cachedServed, cached.ts);
+    if (agency !== "CT" && !hasSchedule) {
+      return cb(null, cachedServed, cached.ts, cached.complete === true);
+    }
   }
 
   // Whatever we end up with, `cached` is the floor: if the network is gone
@@ -1090,13 +1092,13 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
       if (cachedServed.length) {
         console.log("511: " + err.message + " — serving arrivals from " +
           Math.round((Date.now() - cached.ts) / 1000) + "s ago");
-        return cb(null, cachedServed, cached.ts);
+        return cb(null, cachedServed, cached.ts, cached.complete === true);
       }
     }
     var now = Date.now();
     var scheduled = withSchedule([], now);
-    if (scheduled.length) return cb(null, scheduled, now);
-    if (cachedServed.length) return cb(null, cachedServed, cached.ts);
+    if (scheduled.length) return cb(null, scheduled, now, false);
+    if (cachedServed.length) return cb(null, cachedServed, cached.ts, cached.complete === true);
     cb(err);
   }
 
@@ -1226,14 +1228,16 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
       var recentLive = serveArrivals(cached.list, cached.ts).filter(function (a) {
         return !a.s;
       });
-      if (recentLive.length) return cb(null, withSchedule(cached.list, cached.ts), cached.ts);
+      if (recentLive.length) {
+        return cb(null, withSchedule(cached.list, cached.ts), cached.ts, list.length < limit);
+      }
     }
     // The loop scans every visit that does not produce an accepted arrival;
     // only hitting the accepted-result limit makes the snapshot partial.
     var entry = { ts: now, lim: limit, complete: list.length < limit, list: list };
     fullArrivalsCache[cacheKey] = entry;
     saveArrivalsDisk(cacheKey, entry);
-    cb(null, withSchedule(list, now), now);
+    cb(null, withSchedule(list, now), now, entry.complete);
   }, hasSchedule ? 8000 : undefined);
 }
 

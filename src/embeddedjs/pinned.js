@@ -103,7 +103,8 @@ export function loadPin() {
     arrivalsAt: p.t || 0,
     line: p.l || 0,
     dest: p.d,
-    canonicalDest: p.x
+    canonicalDest: p.x,
+    rawDest: p.r
   };
 }
 
