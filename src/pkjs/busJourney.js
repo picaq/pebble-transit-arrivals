@@ -1,6 +1,7 @@
 var data = require("./transitMapData");
 var tiles = require("./mapTile");
 var shortName = require("./transitMap").shortName;
+var completion = require("./journeyCompletion");
 var current;
 
 function distance(a, b) {
@@ -79,11 +80,21 @@ function start(req, key, now) {
   route.calls = orderedStopGeometry(route, segments) || stops.map(function (stop, index) {
     return project(route, stop, segments[index]).along;
   });
-  if (req.lastGps >= origin && req.lastGps < codes.length) {
-    route.confirmed = req.lastGps;
-    route.selected = req.lastGps;
+  var lastGps = Number(req.lastGps);
+  if (isFinite(lastGps) && Math.floor(lastGps) === lastGps && lastGps >= origin && lastGps < codes.length) {
+    route.confirmed = lastGps;
+    route.selected = lastGps;
   }
   route.along = route.calls[route.confirmed];
+  var lastGpsAt = Number(req.lastGpsAt), lastGpsAlong = Number(req.lastGpsAlong);
+  if (route.confirmed === lastGps && isFinite(lastGpsAt) && lastGpsAt > 0 &&
+      lastGpsAt <= now + 30000 && now - lastGpsAt <= 6 * 60 * 60000 &&
+      isFinite(lastGpsAlong) && lastGpsAlong >= route.calls[route.confirmed] - 150 &&
+      lastGpsAlong <= route.calls[route.calls.length - 1] + 150) {
+    route.ts = lastGpsAt;
+    route.along = Math.max(route.along, Math.min(lastGpsAlong, route.calls[route.calls.length - 1]));
+    route.samples = [{ ts: lastGpsAt, along: route.along }];
+  }
   return route;
 }
 
@@ -174,6 +185,21 @@ function destinationMinimum(route, gps, selected) {
   return Math.min(last, Math.max(route.origin, minimum));
 }
 
+function freshFix(fix, now) {
+  return !!(fix && fix.accuracy != null && fix.accuracy >= 0 && fix.accuracy <= 80 &&
+    now - fix.ts >= -30000 && now - fix.ts <= 60000 &&
+    isFinite(fix.lat) && isFinite(fix.lon));
+}
+
+function distanceFromRoute(route, fix) {
+  var point = [fix.lon * 79000, -fix.lat * 100000], best = Infinity;
+  for (var i = 0; i < route.shape.length - 1; i++) {
+    var hit = project(route, point, i);
+    if (hit.off < best) best = hit.off;
+  }
+  return best;
+}
+
 function frame(req, fix, now) {
   var key = [req.a, req.pattern, req.l, req.c, req.at].join(":");
   if (!current || key !== current.key || req.lastGps === undefined) current = start(req, key, now);
@@ -188,6 +214,13 @@ function frame(req, fix, now) {
   var onRoute = gps && !gps.detour;
   var at = onRoute && Math.abs(gps.along - route.calls[selected]) <= 65 &&
     distance(gps.point, route.stops[selected]) <= 85;
+  var destinationArrived = !req.pick && req.d !== undefined && req.d >= route.origin &&
+    req.d <= last && at && selected === target;
+  var currentFix = freshFix(fix, now);
+  var routeDistance = currentFix ? distanceFromRoute(route, fix) : 0;
+  var outsideRoute = !!(currentFix && routeDistance > Math.max(250, fix.accuracy * 3 + 120));
+  var completionState = completion.update(req, now, destinationArrived, currentFix, outsideRoute,
+    "bus:" + key + ":" + target);
   var alert = 0;
   if (!req.pick && onRoute && req.d === target && target >= selected && target > route.origin) {
     if (target === selected && at) alert = 2;
@@ -221,8 +254,12 @@ function frame(req, fix, now) {
     response.footer = footer.slice(0, 25);
     response.tracking = 1;
     response.lastGps = route.confirmed;
+    if (route.ts !== undefined) {
+      response.lastGpsAt = route.ts;
+      response.lastGpsAlong = route.along;
+    }
     if (alert > (req.alert || 0)) response.alert = alert;
-    if (!req.pick && at && selected === last) response.done = 1;
+    if (completionState.done) response.done = 1;
     return response;
   };
 }
