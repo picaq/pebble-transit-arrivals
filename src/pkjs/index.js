@@ -849,13 +849,14 @@ function nextLiveTime(info, agency, code, now) {
     }
   }
   var snapshot = transit.cachedLiveSnapshot(agency, code, now, LIVE_ROW_HORIZON_MS);
-  // A recent per-stop response is newer evidence than the agency-wide map.
-  // Its earliest live prediction replaces an older map ETA. A complete empty
-  // snapshot clears stale times; a truncated empty snapshot leaves the broader
-  // map as fallback. If the map was refreshed later, it remains authoritative.
+  // A newer per-stop response is stronger positive evidence than an older
+  // agency-wide map while its ETA remains in range. A fresh complete empty
+  // snapshot clears stale times; a truncated or old empty snapshot leaves the
+  // broader map as fallback. If the map was refreshed later, it is authoritative.
   if (snapshot && info && info.sourceAt) {
-    var recent = snapshot.ts > info.sourceAt && snapshot.fresh;
-    if (recent && (snapshot.next || snapshot.complete)) return snapshot.next;
+    var newer = snapshot.ts > info.sourceAt;
+    if (newer && snapshot.next) return snapshot.next;
+    if (newer && snapshot.fresh && snapshot.complete) return 0;
     return next;
   }
   var cached = snapshot && snapshot.next;

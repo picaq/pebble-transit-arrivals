@@ -1228,7 +1228,9 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
       });
       if (recentLive.length) return cb(null, withSchedule(cached.list, cached.ts), cached.ts);
     }
-    var entry = { ts: now, lim: limit, complete: visits.length < limit, list: list };
+    // The loop scans every visit that does not produce an accepted arrival;
+    // only hitting the accepted-result limit makes the snapshot partial.
+    var entry = { ts: now, lim: limit, complete: list.length < limit, list: list };
     fullArrivalsCache[cacheKey] = entry;
     saveArrivalsDisk(cacheKey, entry);
     cb(null, withSchedule(list, now), now);
