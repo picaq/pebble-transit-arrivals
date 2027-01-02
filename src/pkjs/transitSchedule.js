@@ -59,6 +59,11 @@ function eventTime(serviceDate, minute) {
   return date.getTime();
 }
 
+function bartServiceTime(serviceDate, seconds) {
+  var noon = new Date(serviceDate.getFullYear(), serviceDate.getMonth(), serviceDate.getDate(), 12);
+  return noon.getTime() - 12 * 60 * 60 * 1000 + seconds * 1000;
+}
+
 function inRange(key, start, end) {
   return key >= start && key <= end;
 }
@@ -367,14 +372,14 @@ function bartArrivalsForDate(code, now, serviceDate) {
     var pattern = bartData.patterns[trip[3]];
     if (!route || !pattern || route[1] !== String(code).slice(-1)) continue;
     var stopIndex = pattern.indexOf(String(code).slice(0, -2));
-    if (stopIndex < 0) continue;
+    if (stopIndex < 0 || stopIndex === pattern.length - 1) continue;
     var service = bartData.services[trip[2]];
     var exception = service[3][key];
     var runs = exception !== undefined ? exception === 1 :
       key >= service[1] && key <= service[2] &&
       !!(service[0] & (1 << ((serviceDate.getDay() + 6) % 7)));
     if (!runs) continue;
-    var when = midnight(serviceDate).getTime() + trip[4][stopIndex] * 1000;
+    var when = bartServiceTime(serviceDate, trip[4][stopIndex]);
     if (when < now - 60000) continue;
     var terminal = bartData.stations[pattern[pattern.length - 1]];
     var arrival = {
@@ -468,40 +473,56 @@ function candidateForLive(arrival, scheduled, matched) {
   for (var i = 0; i < scheduled.length; i++) {
     var candidate = scheduled[i];
     if (matched[i] || !matchingDirection(arrival, candidate)) continue;
+    if (arrival.v && candidate.v && String(arrival.v) === String(candidate.v)) {
+      // A GTFS trip id recurs on each service day. Keep the ID authoritative
+      // for delayed predictions, but do not match tomorrow's same trip.
+      if (Math.abs(candidate.when - arrival.when) <= 6 * 60 * 60000) return i;
+      continue;
+    }
     if (!sameVehicleNearServiceTime(arrival, candidate)) continue;
-    if (arrival.v && candidate.v && String(arrival.v) === String(candidate.v)) return i;
     if (arrival.t && candidate.t && String(arrival.t) === String(candidate.t)) return i;
   }
 
   if (!arrival.line) return -1;
   var anchor = arrival.scheduledWhen || arrival.q;
   if (isFinite(anchor)) {
-    var anchored = -1;
-    var anchoredCount = 0;
+    var anchored = [];
     for (var j = 0; j < scheduled.length; j++) {
       var aimedCandidate = scheduled[j];
       if (aimedCandidate.line !== arrival.line || !matchingDirection(arrival, aimedCandidate) ||
-          Math.abs(aimedCandidate.when - anchor) > 60000) continue;
-      anchored = j;
-      anchoredCount++;
+          Math.floor(aimedCandidate.when / 60000) !== Math.floor(anchor / 60000)) continue;
+      if (!matched[j]) anchored.push(j);
+    }
+    // Bundled feeds store times at minute precision. Prefer that same service
+    // minute before accepting an adjacent call inside the inclusive ±60s
+    // window; otherwise two consecutive trips with one headsign look equal.
+    if (!anchored.length) {
+      for (var j2 = 0; j2 < scheduled.length; j2++) {
+        var adjacent = scheduled[j2];
+        if (adjacent.line === arrival.line && matchingDirection(arrival, adjacent) &&
+            Math.abs(adjacent.when - anchor) <= 60000 && !matched[j2]) anchored.push(j2);
+      }
     }
     // Aimed time is an authoritative trip anchor. Permit a provider headsign
     // alias only when it identifies one scheduled call on this line/direction.
-    if (anchoredCount > 1) {
+    if (anchored.length > 1) {
       var destinationMatch = -1;
       var destinationMatches = 0;
-      for (var m = 0; m < scheduled.length; m++) {
-        if (scheduled[m].line === arrival.line && matchingDirection(arrival, scheduled[m]) &&
-            Math.abs(scheduled[m].when - anchor) <= 60000 && arrival.dest && scheduled[m].dest &&
-            sameRoute(arrival, scheduled[m])) {
-          destinationMatch = m;
+      for (var m = 0; m < anchored.length; m++) {
+        var anchoredCandidate = scheduled[anchored[m]];
+        if (arrival.dest && anchoredCandidate.dest && sameRoute(arrival, anchoredCandidate)) {
+          destinationMatch = anchored[m];
           destinationMatches++;
         }
       }
       if (destinationMatches === 1) anchored = destinationMatch;
       else return -1;
+    } else if (anchored.length === 1) {
+      anchored = anchored[0];
+    } else {
+      anchored = -1;
     }
-    return anchoredCount > 0 && !matched[anchored] ? anchored : -1;
+    return anchored >= 0 ? anchored : -1;
   }
 
   var best = -1;
@@ -677,10 +698,20 @@ function commuteStopInfo(agency, cb, liveForCode) {
   var map = {};
   if (route) {
     commuteDisplayStops(agency).forEach(function (stop) {
+      var liveTimes = [];
+      var liveKnown = stop.codes.length > 0;
+      stop.codes.forEach(function (code) {
+        var live = liveForCode ? liveForCode(code) : null;
+        if (!live || !live.known || !Array.isArray(live.times)) liveKnown = false;
+        else live.times.forEach(function (when) {
+          if (liveTimes.indexOf(when) < 0) liveTimes.push(when);
+        });
+      });
       stop.codes.forEach(function (code) {
         map[code] = {
           dirs: [], lines: getKnownLines(agency, code),
-          liveTimes: liveForCode ? liveForCode(code) : []
+          liveTimes: liveTimes,
+          liveKnown: liveKnown
         };
       });
     });
@@ -703,6 +734,7 @@ module.exports = {
   fallbackStopCodes: fallbackStopCodes,
   nearestScheduledTime: nearestScheduledTime,
   scheduleLookaheadMs: SCHEDULE_LOOKAHEAD_MS,
+  bartServiceTime: bartServiceTime,
   caltrainTrainNumber: caltrainTrainNumber,
   caltrainTrainNumberAtTime: caltrainTrainNumberAtTime,
   caltrainScheduledTime: caltrainScheduledTime,

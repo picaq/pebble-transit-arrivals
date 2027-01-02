@@ -202,7 +202,8 @@ function getStopInfo(agency, apiKey, cb) {
     return transitCommute.getStopInfo(agency, apiKey, function (err, map) {
       if (err) return cb(err);
       map[HILLSDALE_CODE] = map[HILLSDALE_CODE] || {
-        dirs: [], lines: schedules.getKnownLines(agency, HILLSDALE_CODE), liveTimes: []
+        dirs: [], lines: schedules.getKnownLines(agency, HILLSDALE_CODE),
+        liveTimes: [], liveKnown: false
       };
       if (map[HILLSDALE_CODE].lines.indexOf("251") < 0) {
         map[HILLSDALE_CODE].lines.push("251");

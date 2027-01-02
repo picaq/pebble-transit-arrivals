@@ -224,7 +224,7 @@ function saveSettings(settings) {
 // cached — "load more" pages (buildMoreRows) are not, so a launch never
 // flashes a long list.
 var ROWS_CACHE_KEY = "rows.v2";
-var ROWS_CACHE_VERSION = 7;
+var ROWS_CACHE_VERSION = 8;
 var PAGE_SEEN_KEY = "pageSeen.v1";
 
 function listStopKey(agency, code) {
@@ -812,7 +812,10 @@ function linesSuffix(info) {
   var codes = info.lines.slice().sort(compareLineCodes);
   var lines = "";
   for (var i = 0; i < codes.length; i++) {
-    var next = lines ? lines + "," + codes[i] : codes[i];
+    // Keep provider and arrivals-screen labels canonical; these short forms
+    // are only for the compact stop-list subtitle.
+    var label = codes[i] === "Express" ? "Exp" : codes[i];
+    var next = lines ? lines + "," + label : label;
     if (next.length > LINES_CHAR_BUDGET) break;
     lines = next;
   }
@@ -821,7 +824,12 @@ function linesSuffix(info) {
 
 function dirLinesSuffix(info) {
   if (!info) return "";
-  return (info.dirs.length ? " · " + info.dirs.slice(0, 2).join("/") : "") + linesSuffix(info);
+  var dirs = "";
+  for (var i = 0; i < info.dirs.length && i < 2; i++) {
+    var direction = info.dirs[i] === "IB" ? "I" : info.dirs[i] === "OB" ? "O" : info.dirs[i];
+    dirs += (dirs ? "/" : "") + direction;
+  }
+  return (dirs ? " · " + dirs : "") + linesSuffix(info);
 }
 
 function noArrivalSubtitle(agency, dist, info) {
@@ -846,24 +854,25 @@ function nextLiveTime(info, agency, code, now) {
 
 function noLiveKnown(agency, code, info, map) {
   if (!transit.stopInfoKnown(agency, code, map)) return false;
+  if ((agency === "HCC" || agency === "FCC") && (!info || info.liveKnown !== true)) return false;
+  if (info && info.liveKnown === false) return false;
   // Persisted pre-liveTimes maps cannot say whether an observed vehicle is
   // still inside the window. Keep them visually unknown until refreshed.
   if (info && !Array.isArray(info.liveTimes)) return false;
   return !nextLiveTime(info, agency, code, Date.now());
 }
 
-function liveMinuteSuffix(info, agency, code, now) {
+function liveArrivalTime(info, agency, code, now) {
   var time = nextLiveTime(info, agency, code, now);
-  if (!time) return "";
-  var minutes = Math.max(0, Math.round((time - now) / 60000));
-  return " · " + (minutes ? minutes + " min" : "Now");
+  return time ? Math.floor(time / 1000) : 0;
 }
 
 function combineInfo(a, b) {
   if (!a) return b;
   if (!b) return a;
-  var out = { dirs: [], lines: [], liveTimes: [] };
+  var out = { dirs: [], lines: [], liveTimes: [], liveKnown: true };
   [a, b].forEach(function (source) {
+    if (source.liveKnown === false || !Array.isArray(source.liveTimes)) out.liveKnown = false;
     (source.dirs || []).forEach(function (v) {
       if (out.dirs.indexOf(v) < 0) out.dirs.push(v);
     });
@@ -1079,8 +1088,8 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
           s: noArr
             ? noArrivalSubtitle(shared ? "GCC" : rowAgency, dist, info)
             : (shared ? "GCC" : rowAgency) +
-              (dist !== undefined ? " · " + formatDistM(dist) : "") + dirLinesSuffix(info) +
-              liveMinuteSuffix(info, rowAgency, f.code, Date.now()),
+              (dist !== undefined ? " · " + formatDistM(dist) : "") + dirLinesSuffix(info),
+          w: noArr ? undefined : liveArrivalTime(info, rowAgency, f.code, Date.now()) || undefined,
           f: 1,
           // Rank (not display) distance: getFavoriteStatus divides a rail
           // stop by railRadiusX, so a starred station sorts among the
@@ -1142,7 +1151,8 @@ function buildRows(req, lat, lon, settings, fixAgeMin) {
             s: noArr
               ? noArrivalSubtitle(displayAgency, s.dist, info)
               : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-                dirLinesSuffix(info) + liveMinuteSuffix(info, s.agency, s.code, Date.now())
+                dirLinesSuffix(info),
+            w: noArr ? undefined : liveArrivalTime(info, s.agency, s.code, Date.now()) || undefined
         };
         if (s.displayAgency === "GCC") row.d = displayAgency;
         if (noArr) row.m = 1;
@@ -1294,7 +1304,8 @@ function buildMoreRows(req, lat, lon, settings, fixAgeMin) {
             s: noArr
               ? noArrivalSubtitle(displayAgency, s.dist, info)
               : displayAgency + (s.dist !== undefined ? " · " + formatDistM(s.dist) : "") +
-                dirLinesSuffix(info) + liveMinuteSuffix(info, s.agency, s.code, Date.now())
+                dirLinesSuffix(info),
+            w: noArr ? undefined : liveArrivalTime(info, s.agency, s.code, Date.now()) || undefined
           };
           if (s.displayAgency === "GCC") row.d = displayAgency;
           if (noArr) row.m = 1;

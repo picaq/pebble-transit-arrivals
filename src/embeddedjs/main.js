@@ -250,6 +250,9 @@ const NOW_W_OFFSET = render.getTextWidth("No", fontNarrow);
 // any 3-digit (>99) wait, the only two cases that use fontNarrow here.
 const NARROW_Y_SHIFT = 3;
 const ARRIVAL_TEXT_W = render.width - ARRIVAL_TEXT_X - 4;
+const ARRIVAL_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const LIVE_WAIT_TEXT_W = render.getTextWidth(" · 129 min", fontSub);
+const LIST_LIVE_HORIZON_MS = 70 * 60000;
 const SCHEDULE_GAP = render.getTextWidth("M", fontLine);
 const SCHEDULE_MIN_W = render.getTextWidth("888", fontNarrow);
 const SCHEDULE_LINE_W = ARRIVAL_TEXT_W - SCHEDULE_GAP - SCHEDULE_MIN_W;
@@ -376,6 +379,7 @@ const state = {
                               // reconstructed from its min at fetch), so the
                               // displayed minute is always round((whenMs-now)/60s):
                               // second-accurate, never drifting a whole minute.
+  arrivalsDayKey: 0,          // local calendar date used by compact future-day labels
   offline: false,            // showing last-known arrivals (a refresh could not
                               // reach the network) — footers/redraw reflect it,
                               // cleared by the next successful fetch
@@ -386,6 +390,7 @@ const state = {
                               // without waiting out the 15 s request timeout
   arrTop: 0,                   // first visible arrival (scroll window)
   selDetail: "",
+  selCanonicalDetail: "",    // full timetable headsign paired with the display alias
   selLine: "",                // the route the cursor is on, "" = no cursor. This,
                               // not arrSel, is what draw() compares against: the
                               // cursor picks a ROUTE, and a route arrives more
@@ -486,6 +491,34 @@ function setRowsFromResponse(list) {
   while (i < state.rows.length && state.rows[i].b) i++;
   state.moreOff = state.rows.length - i;
   clampScroll();
+  updateLiveWaits(state.rows, Date.now());
+}
+
+// Live stop-list waits arrive as absolute phone timestamps. Refresh their
+// small labels before rendering, on the existing minute tick, rather than
+// allocating or reading storage in draw().
+function updateLiveWaits(rows, now) {
+  const end = Math.min(rows.length, state.top + VISIBLE_ROWS);
+  for (let i = state.top; i < end; i++) {
+    const row = rows[i];
+    if (!row.w) continue;
+    const due = Number(row.w) * 1000;
+    let minutes = -1;
+    if (isFinite(due) && due > 0 && now <= due + 60000) {
+      minutes = Math.max(0, Math.round((due - now) / 60000));
+    }
+    if (row.waitMin === minutes) continue;
+    row.waitMin = minutes;
+    if (minutes < 0) {
+      row.w = 0;
+      delete row.waitText;
+      delete row.title;
+      delete row.subtitle;
+    } else {
+      row.waitText = minutes >= 130 ? " · " + clockText(due) :
+        minutes ? " · " + minutes + " min" : " · Now";
+    }
+  }
 }
 
 // Keep the retained list at LIST_RETAIN_MAX by dropping the oldest NON-favorite
@@ -549,9 +582,11 @@ function fitVisibleRows(end = state.top + VISIBLE_ROWS) {
         // slicing the code's length off the front is exact.
         const displayAgency = row.d || row.a;
         row.agencyW = render.getTextWidth(displayAgency, fontAgency);
+        const waitSpace = row.w ? LIVE_WAIT_TEXT_W : 0;
         row.subtitle = ellipsize(
-          row.s.slice(displayAgency.length), fontSub, LIST_TEXT_W - row.agencyW
+          row.s.slice(displayAgency.length), fontSub, LIST_TEXT_W - row.agencyW - waitSpace
         );
+        row.waitX = 6 + row.agencyW + render.getTextWidth(row.subtitle, fontSub);
       }
     } else if (row.title !== undefined) {
       delete row.title;
@@ -560,6 +595,7 @@ function fitVisibleRows(end = state.top + VISIBLE_ROWS) {
       delete row.titleX;
       delete row.tokenX;
       delete row.agencyW;
+      delete row.waitX;
     }
   }
 }
@@ -703,6 +739,7 @@ function draw(fullMap) {
         }
         render.drawText(displayAgency, fontAgency, agFg, 6, y + 22);
         render.drawText(row.subtitle, fontSub, sub, 6 + row.agencyW, y + 22);
+        if (row.waitText) render.drawText(row.waitText, fontSub, sub, row.waitX, y + 22);
       }
     }
   } else if (state.mode === MODE_MAP) {
@@ -794,6 +831,10 @@ function draw(fullMap) {
           const x = ARRIVAL_MIN_EDGE - render.getTextWidth(a.minStr, font) +
             (narrow ? 1 : 0) + (a.min < 130 && a.min % 10 === 1 ? 2 : 0);
           render.drawText(a.minStr, font, minFg, x, narrow ? y + NARROW_Y_SHIFT : y);
+        }
+        if (a.dayStr) {
+          const dayX = ARRIVAL_MIN_EDGE - render.getTextWidth(a.dayStr, fontSub);
+          render.drawText(a.dayStr, fontSub, off ? SUB_GRAY_DIM : GRAY, dayX, y + 23);
         }
         if (a.t) {
           render.drawText(a.trainText, fontLine,
@@ -935,6 +976,7 @@ function updateClock() {
   // and arrivals at once — the screen no longer freezes during a refresh, so the
   // countdown keeps moving even while a request is out.
   if (state.mode === MODE_ARRIVALS) tickArrivals();
+  else if (state.mode === MODE_LIST) updateLiveWaits(state.rows, ms);
   draw();
 }
 
@@ -953,12 +995,42 @@ function minuteText(min, when) {
   return min <= 0 ? "Now" : min >= 130 ? clockText(when) : String(min);
 }
 
+function arrivalDayText(when, now) {
+  const date = new Date(when);
+  const today = new Date(now);
+  return date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+    ? "" : ARRIVAL_DAY_NAMES[date.getDay()];
+}
+
+function localDayKey(date) {
+  return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+}
+
+// Refresh weekday hints only when the local date changes, so a timetable kept
+// open through midnight moves tomorrow's calls to today without Date churn on
+// every minute tick.
+function updateArrivalDays(now) {
+  const today = new Date(now);
+  const dayKey = localDayKey(today);
+  if (dayKey === state.arrivalsDayKey) return;
+  state.arrivalsDayKey = dayKey;
+  for (let i = 0; i < state.arrivals.length; i++) {
+    const arrival = state.arrivals[i];
+    const date = new Date(arrival.whenMs);
+    arrival.dayStr = date.getFullYear() === today.getFullYear() &&
+      date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+      ? "" : ARRIVAL_DAY_NAMES[date.getDay()];
+  }
+}
+
 function scheduleText(when, now) {
   return minuteText(Math.round((when - now) / 60000), when);
 }
 
 function prepareArrivals(list) {
   const now = Date.now();
+  state.arrivalsDayKey = localDayKey(new Date(now));
   for (const a of list) {
     // The pinned record (pinned.js) already carries absolute times — it stored
     // whenMs rather than a minute count precisely so it could be reopened at
@@ -966,6 +1038,7 @@ function prepareArrivals(list) {
     // collapse every arrival onto the same instant.
     if (a.whenMs === undefined) a.whenMs = state.arrivalsAt + a.min * 60000;
     a.minStr = minuteText(a.min, a.whenMs);
+    a.dayStr = arrivalDayText(a.whenMs, now);
     if (a.q != null) {
       a.scheduleMinStr = scheduleText(a.q, now);
     }
@@ -985,6 +1058,7 @@ function prepareArrivals(list) {
 function tickArrivals() {
   if (!state.arrivals.length) return;
   const now = Date.now();
+  updateArrivalDays(now);
   for (let i = state.arrivals.length - 1; i >= 0; i--) {
     const a = state.arrivals[i];
     const ms = a.whenMs - now;
@@ -1142,6 +1216,7 @@ function fetchMore() {
       }
       state.moreOff += more.length; // cursor advances even when rows are evicted
       trimRetained();
+      updateLiveWaits(state.rows, Date.now());
       draw();
     })
     .catch(err => {
@@ -1155,6 +1230,7 @@ function restorePinArrivals(pin, locked) {
   if (locked && pin.line) {
     state.selLine = pin.line;
     state.selDetail = pin.dest || "";
+    state.selCanonicalDetail = pin.canonicalDest || "";
     state.selLocked = true;
     restoreSelection();
   }
@@ -1372,8 +1448,10 @@ function toggleFav() {
 function pinRoute() {
   const stop = state.stop;
   if (!stop) return;
+  const selected = state.arrivals[state.arrSel];
   const dest = stop.agency === "CT" ? undefined : state.selDetail;
-  if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0, dest)) {
+  if (!savePin(stop, state.arrivals, state.arrivalsAt, state.selLine || 0, dest,
+      selected)) {
     state.pinMsg = "Pin unchanged";
     draw();
     return;
@@ -1383,6 +1461,7 @@ function pinRoute() {
   // and leaving are separate acts (Up+Back leaves).
   state.selLocked = true;
   state.selDetail = dest || "";
+  state.selCanonicalDetail = selected && selected.x || "";
   state.pinMsg = "Pinned";
   // Tell the phone too, so its own record matches; nothing depends on the
   // answer, so do not hold anything open for it.
@@ -1406,7 +1485,9 @@ function pinRoute() {
 // ROUTE, moving it means moving to the next row with a different route or destination.
 function matchesArrival(arrival, line, detail) {
   return detail && arrival.t ? arrival.t === detail :
-    arrival.line === line && (!detail || arrival.dest === detail);
+    arrival.line === line && (!detail || (state.selLocked && arrival.p) ||
+      arrival.dest === detail || arrival.x === detail ||
+      arrival.dest === state.selCanonicalDetail || arrival.x === state.selCanonicalDetail);
 }
 
 function restoreSelection() {
@@ -1427,6 +1508,7 @@ function setArrSel(i) {
     state.arrSel = -1;
     state.selLine = "";
     state.selDetail = "";
+    state.selCanonicalDetail = "";
     state.selLocked = false;
     return;
   }
@@ -1434,6 +1516,7 @@ function setArrSel(i) {
   state.selLine = state.arrivals[i].line;
   const arrival = state.arrivals[i];
   state.selDetail = arrival.t ? (state.selLocked ? "" : arrival.t) : arrival.dest;
+  state.selCanonicalDetail = arrival.x || (state.selLocked ? state.selCanonicalDetail : "");
   state.arrTop = scrollTop(state.arrSel, state.arrTop, VISIBLE_ARRIVALS);
 }
 
@@ -1485,6 +1568,43 @@ function moveArrSel(dir) {
 // deliberately quitting still leaves nothing behind.
 function closeArrivals() {
   const checkRows = state.arrivals.length;
+  const preservePages = state.paginated;
+  if (preservePages && state.stop) {
+    let row;
+    for (let i = 0; i < state.rows.length; i++) {
+      const candidate = state.rows[i];
+      if (candidate.a === state.stop.agency && candidate.c === state.stop.code) {
+        row = candidate;
+        break;
+      }
+    }
+    if (row) {
+      const now = Date.now();
+      let earliestLive = 0;
+      for (let i = 0; i < state.arrivals.length; i++) {
+        const arrival = state.arrivals[i];
+        if (!arrival.s && arrival.whenMs >= now - 60000 &&
+            arrival.whenMs <= now + LIST_LIVE_HORIZON_MS &&
+            (!earliestLive || arrival.whenMs < earliestLive)) earliestLive = arrival.whenMs;
+      }
+      if (earliestLive) {
+        // A successful stop page is fresher evidence than a stale list row.
+        // Update this one retained row in place so page/cursor state survives.
+        delete row.m;
+        row.s = row.s.replace(" · no arrivals", "");
+        row.w = Math.round(earliestLive / 1000);
+        delete row.waitMin;
+        delete row.waitText;
+        delete row.title;
+        delete row.subtitle;
+        delete row.token;
+        delete row.titleX;
+        delete row.tokenX;
+        delete row.agencyW;
+        delete row.waitX;
+      }
+    }
+  }
   stopRefreshTimer();
   state.mode = MODE_LIST;
   state.stop = null;
@@ -1510,8 +1630,9 @@ function closeArrivals() {
   // frozen at whatever it was when saved, so landing back on it is exactly
   // the moment to ask for the current one.
   if (!state.rows.length) restoreSavedRows();
+  updateLiveWaits(state.rows, Date.now());
   draw();
-  if (checkRows || !state.rows.length || state.listText) fetchNearby(checkRows);
+  if (!preservePages && (checkRows || !state.rows.length || state.listText)) fetchNearby(checkRows);
 }
 
 // A pinned-stop boot does not need the cached list until the user leaves the
@@ -1655,7 +1776,11 @@ function fetchMap(offset, targetTop) {
     if (state.mapReq !== req) return;
     state.mapSaved = false;
     if (req.pick) req.pick = resp.selected + 1;
-    if (!resp.next && resp.tracking && resp.lastGps !== undefined) req.lastGps = resp.lastGps;
+    if (!resp.next && resp.tracking && resp.lastGps !== undefined) {
+      req.lastGps = resp.lastGps;
+      if (resp.lastGpsAt) req.lastGpsAt = resp.lastGpsAt;
+      if (resp.lastGpsAlong !== undefined) req.lastGpsAlong = resp.lastGpsAlong;
+    }
     if (resp.tile) {
       const bytes = Uint8Array.fromBase64(resp.plane);
       resp.plane = null;
@@ -1717,7 +1842,7 @@ function openMap() {
     if (arrival) {
       req.c = state.stop.code;
       req.l = arrival.line;
-      req.dest = arrival.dest;
+      req.dest = arrival.x || state.selCanonicalDetail || arrival.dest;
       req.t = arrival.t;
       req.v = arrival.v;
       req.at = arrival.whenMs;
@@ -1772,7 +1897,7 @@ function toggleJourney() {
   req.pick = -req.track;
   req.d = req.alert = undefined;
   req.o = undefined;
-  req.lastGps = undefined;
+  req.lastGps = req.lastGpsAt = req.lastGpsAlong = undefined;
   releaseMap(true);
   fetchMap();
   if (req.track) state.refreshTimer = Timer.repeat(refreshJourney, 30000);
@@ -1840,7 +1965,7 @@ function mapButton(type) {
       if (!req.track) {
         req.track = 1;
         req.session = Date.now();
-        req.lastGps = undefined;
+        req.lastGps = req.lastGpsAt = req.lastGpsAlong = undefined;
         state.refreshTimer = Timer.repeat(refreshJourney, 30000);
       }
       releaseMap(false);
@@ -1945,7 +2070,12 @@ function closeAgencies() {
 }
 
 function listUpTap() {
-  if (state.sel > 0) { state.sel--; clampScroll(); draw(); }
+  if (state.sel > 0) {
+    state.sel--;
+    clampScroll();
+    updateLiveWaits(state.rows, Date.now());
+    draw();
+  }
   else if (Date.now() >= state.refrOkAt) {
     state.refrOkAt = Date.now() + REFRESH_COOLDOWN_MS;
     fetchNearby(true);
@@ -2052,7 +2182,10 @@ new Button({
     if (state.mode === MODE_LIST) {
       if (type === "down") {
         if (state.sel < state.rows.length - 1) {
-          state.sel++; clampScroll(); draw();
+          state.sel++;
+          clampScroll();
+          updateLiveWaits(state.rows, Date.now());
+          draw();
         } else if (state.rows.length || state.status === "No stops nearby") {
           fetchMore(); // at the bottom: append more (farther) stops
         }

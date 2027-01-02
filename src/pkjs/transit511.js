@@ -980,11 +980,19 @@ function serveArrivals(list, asof, agency) {
   for (var i = 0; i < list.length; i++) {
     var ms = list[i].when - now;
     if (ms < -60000) continue; // already gone
+    // `dest` may have been canonicalized against a timetable headsign. Keep
+    // that full identity for the watch even when the display name is fitted.
+    var fullDest = String(list[i].dest || list[i].rawDest || "");
+    var displayDest = cleanDest(agency, fullDest);
     var a = {
       line: list[i].line,
-      dest: list[i].dest,
+      dest: displayDest,
       min: Math.max(0, Math.round((list[i].when - (asof || now)) / 60000))
     };
+    // Keep the full terminal for route matching when the watch gets a
+    // shortened display label. Live and scheduled rows must share this
+    // identity so a pinned schedule route still matches after a live refresh.
+    if (fullDest !== displayDest) a.x = fullDest;
     if (a.min >= 130) a.whenMs = list[i].when;
     if (list[i].k) a.k = list[i].k; // display-color code (see getArrivals)
     if (list[i].s) a.s = 1;
@@ -1055,7 +1063,10 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
     var upcoming = list.filter(function (a) { return a.when >= now - 60000 && (!onlyLine || a.line === onlyLine); });
     if (hasSchedule) {
       var scheduled = schedule.getNextScheduledArrivals(agency, stopCode, now, MAX_ARRIVALS, false, onlyLine);
-      scheduled.forEach(function (arrival) { arrival.dest = cleanDest(agency, arrival.dest); });
+      scheduled.forEach(function (arrival) {
+        arrival.rawDest = arrival.dest;
+        arrival.dest = cleanDest(agency, arrival.dest);
+      });
       upcoming = schedule.supplementArrivals(upcoming, scheduled, limit, agency);
     }
     return serveArrivals(upcoming, asof, agency).slice(0, limit);
