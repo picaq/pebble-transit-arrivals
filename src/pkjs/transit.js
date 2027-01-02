@@ -177,15 +177,16 @@ function stopInfoKnown(agency, code, map) {
   // for the arrivals screen. Its scheduled entries establish a quiet stop;
   // absent entries remain unknown because the live lookup failed.
   if (!map) return false;
-  return !map.scheduleOnly || schedules.hasScheduleFallback(agency, code);
+  return !map.scheduleOnly || (schedules.hasScheduleFallback(agency, code) &&
+    schedules.hasScheduleCoverage(agency, Date.now(), code));
 }
 
 function nextCachedLive(agency, code, now, horizon) {
   return transit511.nextCachedLive(agency, code, now, horizon);
 }
 
-function cachedLiveSnapshot(agency, code, now, horizon) {
-  return transit511.cachedLiveSnapshot(agency, code, now, horizon);
+function cachedLiveSnapshot(agency, code, now, horizon, line) {
+  return transit511.cachedLiveSnapshot(agency, code, now, horizon, line);
 }
 
 function stopInfoFor(agency, code, map, sourceAt) {
@@ -223,10 +224,17 @@ function getStopInfo(agency, apiKey, cb) {
       if (!apiKey) return cb(null, map);
       transit511.getStopInfo("SM", apiKey, function (busErr, busMap, sourceAt) {
         var bus = !busErr && busMap && busMap["341949"];
-        if (bus) {
-          var entry = map[HILLSDALE_CODE];
-          entry.liveTimes = (entry.liveTimes || []).concat(bus.live251 || []);
+        var entry = map[HILLSDALE_CODE];
+        // Hillsdale's shared row combines shuttle predictions with SamTrans
+        // 251. Resolve that route against its own snapshot first, even if the
+        // agency map currently has no 251 entry.
+        var busTimes = bus && bus.live251 ? bus.live251 : [];
+        var snapshot = transit511.cachedLiveSnapshot("SM", "341949", Date.now(), 70 * 60000, "251");
+        if (snapshot && (!sourceAt || snapshot.ts > sourceAt)) {
+          if (snapshot.next) busTimes = [snapshot.next];
+          else if (snapshot.fresh && snapshot.complete) busTimes = [];
         }
+        entry.liveTimes = (entry.liveTimes || []).concat(busTimes);
         cb(null, map, sourceAt);
       });
     });

@@ -322,7 +322,10 @@ function getNextScheduledArrivals(agency, code, now, limit, physicalStop, onlyLi
     return bundled.getArrivals(agency, code, now, limit, onlyLine);
   }
   if (agency === "BA") ensureBartIndex();
-  limit = Math.max(1, Math.min(10, limit || 3));
+  // Fetch a broader candidate window before matching live trips and applying
+  // per-route supplement limits. Trimming to the display cap here can discard
+  // every quiet route behind live-matched or route-capped calls.
+  limit = Math.max(1, Math.min(20, limit || 3));
   var firstDate = new Date(now);
   firstDate.setHours(0, 0, 0, 0);
   firstDate.setDate(firstDate.getDate() - 1); // includes >24:00 service calls
@@ -350,7 +353,8 @@ function getNextScheduledArrivals(agency, code, now, limit, physicalStop, onlyLi
         : getServiceTimes(agency, code, date.getTime());
     }
     for (var i = 0; i < dayCalls.length; i++) {
-      if (dayCalls[i].when >= now - 60000) out.push(dayCalls[i]);
+      if (dayCalls[i].when >= now - 60000 &&
+          (!onlyLine || dayCalls[i].line === onlyLine)) out.push(dayCalls[i]);
     }
     out.sort(function (a, b) { return a.when - b.when; });
     var nextDay = new Date(date);
@@ -658,11 +662,48 @@ function getKnownLines(agency, code) {
   return lines;
 }
 
-function hasScheduleCoverage(agency, now) {
+function hasScheduleCoverage(agency, now, code) {
+  now = now || Date.now();
+  var horizon = now + SCHEDULE_LOOKAHEAD_MS;
+  var current = new Date(now);
+  var lookahead = new Date(horizon);
+  var prior = new Date(current);
+  prior.setDate(prior.getDate() - 1);
+
+  if (bundled.supportsAgency(agency) &&
+      !(agency === "SM" && data.samtrans251.stops[String(code)] &&
+        !bundled.hasStop(agency, code))) {
+    return !!code && bundled.hasCoverage(agency, code, now, SCHEDULE_LOOKAHEAD_MS);
+  }
   var feed = agency === "CT" ? data : agency === "SM" ? data.samtrans251 : null;
+  if (agency === "BA") {
+    ensureBartIndex();
+    var trips = bartTripsByStop[String(code)] || [];
+    var currentKey = dateKey(current);
+    var lookaheadKey = dateKey(lookahead);
+    for (var i = 0; i < trips.length; i++) {
+      var service = bartData.services[trips[i][2]];
+      if (service && currentKey >= service[1] && lookaheadKey <= service[2]) return true;
+    }
+    var priorKey = dateKey(prior);
+    var priorService = trips.some(function (trip) {
+      var service = bartData.services[trip[2]];
+      return service && priorKey >= service[1] && priorKey <= service[2];
+    });
+    var priorCalls = code ? getNextScheduledArrivals(agency, code, now, 1) : [];
+    return !!(priorService && priorCalls.length && priorCalls[0].when <= horizon);
+  }
   if (!feed) return !!data.commute[agency];
-  return inRange(dateKey(new Date(now)), feed.feedStart, feed.feedEnd) &&
-    inRange(dateKey(new Date(now + SCHEDULE_LOOKAHEAD_MS)), feed.feedStart, feed.feedEnd);
+  var currentDate = dateKey(current);
+  var lookaheadDate = dateKey(lookahead);
+  if (inRange(currentDate, feed.feedStart, feed.feedEnd) &&
+      inRange(lookaheadDate, feed.feedStart, feed.feedEnd)) return true;
+  // Expired feeds count only when the stop has a real upcoming call from the
+  // prior service date (for example, a GTFS time after 24:00).
+  var priorDate = dateKey(prior);
+  if (!code || !inRange(priorDate, feed.feedStart, feed.feedEnd)) return false;
+  var priorCalls = getNextScheduledArrivals(agency, code, now, 1);
+  return !!(priorCalls.length && priorCalls[0].when <= horizon);
 }
 
 function fallbackStopCodes(agency) {

@@ -91,7 +91,9 @@ function scheduleFor(agency, stopCode, now, limit, line, headsign) {
   var stopRecord = data.stops[String(stopCode)];
   if (!stopRecord) return [];
   var groups = stopRecord[1];
-  limit = Math.max(1, Math.min(10, limit || 6));
+  // Arrivals callers may need extra candidates to match live trips before
+  // choosing unmatched scheduled calls for quiet routes.
+  limit = Math.max(1, Math.min(20, limit || 6));
   var start = new Date(now);
   start.setHours(0, 0, 0, 0);
   // Include prior service dates only while their latest encoded call could
@@ -175,6 +177,21 @@ function hasStop(agency, stopCode) {
   return !!(data && data.stops[String(stopCode)]);
 }
 
+function hasCoverage(agency, stopCode, now, lookaheadMs) {
+  var data = feed(agency);
+  if (!data || !data.stops[String(stopCode)]) return false;
+  now = now || Date.now();
+  var current = new Date(now);
+  var lookahead = new Date(now + (lookaheadMs === undefined ? 135 * 60000 : lookaheadMs));
+  if (inFeed(data, current) && inFeed(data, lookahead)) return true;
+  var prior = new Date(now);
+  prior.setDate(prior.getDate() - 1);
+  if (!inFeed(data, prior)) return false;
+  var next = scheduleFor(agency, stopCode, now, 1);
+  return !!(next.length && next[0].when <= now +
+    (lookaheadMs === undefined ? 135 * 60000 : lookaheadMs));
+}
+
 function knownLines(agency, stopCode) {
   var info = getStopInfo(agency, stopCode);
   return info ? info.lines : [];
@@ -191,6 +208,7 @@ module.exports = {
   getServiceInfo: getStopInfo,
   supportsAgency: function (agency) { return !!DATA_MODULES[agency]; },
   hasStop: hasStop,
+  hasCoverage: hasCoverage,
   knownLines: knownLines,
   coverage: coverage
 };

@@ -890,7 +890,7 @@ function getFavoriteStatus(favs, lat, lon, settings, maxCheckM, cb) {
                 }
               }
               if (has || !map.scheduleOnly || (schedule.hasScheduleFallback(agency, entry.code) &&
-                  schedule.hasScheduleCoverage(agency, Date.now()))) entry.hasArr = has;
+                  schedule.hasScheduleCoverage(agency, Date.now(), entry.code))) entry.hasArr = has;
             }
           });
         }
@@ -1062,11 +1062,23 @@ function getArrivals(agency, stopCode, apiKey, limit, cb, onlyLine) {
     var now = Date.now();
     var upcoming = list.filter(function (a) { return a.when >= now - 60000 && (!onlyLine || a.line === onlyLine); });
     if (hasSchedule) {
-      var scheduled = schedule.getNextScheduledArrivals(agency, stopCode, now, MAX_ARRIVALS, false, onlyLine);
+      // Retrieve candidates per serving line. A global cap lets a busy line
+      // consume the whole window before quiet lines reach matching and the
+      // per-line supplement eligibility checks. At most MAX_ARRIVALS live
+      // calls can match, so limit + MAX_ARRIVALS candidates per line is enough
+      // to find this request's scheduled rows after matching.
+      var lines = onlyLine ? [onlyLine] : schedule.getKnownLines(agency, stopCode);
+      var scheduled = [];
+      for (var i = 0; i < lines.length; i++) {
+        var lineCalls = schedule.getNextScheduledArrivals(agency, stopCode, now,
+          limit + MAX_ARRIVALS, false, lines[i]);
+        for (var j = 0; j < lineCalls.length; j++) scheduled.push(lineCalls[j]);
+      }
       scheduled.forEach(function (arrival) {
         arrival.rawDest = arrival.dest;
         arrival.dest = cleanDest(agency, arrival.dest);
       });
+      scheduled.sort(function (a, b) { return a.when - b.when; });
       upcoming = schedule.supplementArrivals(upcoming, scheduled, limit, agency);
     }
     return serveArrivals(upcoming, asof, agency).slice(0, limit);
@@ -1257,7 +1269,7 @@ function nextCachedLive(agency, stopCode, now, horizon) {
   return snapshot ? snapshot.next : 0;
 }
 
-function cachedLiveSnapshot(agency, stopCode, now, horizon) {
+function cachedLiveSnapshot(agency, stopCode, now, horizon, onlyLine) {
   var e = anyArrivalsCache(agency + ":" + stopCode);
   if (!e) return null;
   now = now || Date.now();
@@ -1265,7 +1277,8 @@ function cachedLiveSnapshot(agency, stopCode, now, horizon) {
   var next = 0;
   for (var i = 0; i < e.list.length; i++) {
     var a = e.list[i];
-    if (!a.s && a.when >= now - 60000 && a.when <= now + horizon &&
+    if (!a.s && (!onlyLine || a.line === onlyLine) &&
+        a.when >= now - 60000 && a.when <= now + horizon &&
         (!next || a.when < next)) next = a.when;
   }
   return { ts: e.ts, next: next, fresh: now - e.ts <= 2 * ARRIVALS_TTL_MS,
