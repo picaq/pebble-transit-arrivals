@@ -2158,6 +2158,16 @@ new Button({
     if (state.backHeld && state.upHeld && (state.mode !== MODE_MAP || (state.mapReq && state.mapReq.track))) {
       state.chordFired = true;
       if (state.upTimer) { Timer.clear(state.upTimer); state.upTimer = null; }
+      if (state.mode === MODE_MAP && state.mapReq && state.mapReq.track) {
+        Timer.set(() => {
+          if (writeRecord("trip.v1", [state.mapReq, state.stop])) watch.exit();
+          else {
+            state.mapStatus = "Trip not saved";
+            draw();
+          }
+        }, 0);
+        return;
+      }
       watch.exit();
       return;
     }
