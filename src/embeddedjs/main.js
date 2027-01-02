@@ -352,7 +352,7 @@ const state = {
   mapPixels: null,
   mapReq: null,
   mapRouteReq: null,
-  mapParent: MODE_LIST,
+  mapParent: MODE_ARRIVALS,
   mapPending: false,
   mapTop: 0,
   mapTapAt: 0,
@@ -934,6 +934,30 @@ function draw(fullMap) {
 // from allocating a Date) on the 59 no-op ticks a minute. 12-hour, no leading
 // zero, no AM/PM (e.g. "3:45").
 function updateClock() {
+  if (state.minStamp < 0) {
+    state.status = watch.connected.app ? "Connecting…" : "Waiting for phone…";
+    const trip = readRecord("trip.v1");
+    if (trip && trip[0] && trip[0].track) {
+      state.mode = MODE_MAP;
+      state.mapReq = state.mapRouteReq = trip[0];
+      state.mapReq.pick = 0;
+      state.stop = trip[1];
+      state.refreshTimer = Timer.repeat(refreshJourney, 30000);
+      refreshJourney();
+    } else {
+      const pin = loadPin();
+      if (pin && pin.arrivals.length) {
+        state.mode = MODE_ARRIVALS;
+        state.stop = pin.stop;
+        restorePinArrivals(pin, true);
+        state.refreshTimer = Timer.repeat(fetchArrivals, 60000);
+      } else restoreSavedRows();
+    }
+    Timer.set(() => {
+      updateClock();
+      Timer.repeat(updateClock, 60000);
+    }, 60000 - (Date.now() % 60000));
+  }
   // secondchange fires every second. Gate on the integer minute stamp, which
   // Date.now() gives as a primitive (no allocation), so the 59 no-op ticks a
   // minute allocate NOTHING. Allocating a Date every second churned the tiny
@@ -1795,6 +1819,7 @@ function fetchMap(offset, targetTop) {
       closeArrivals();
       return;
     }
+    if (req.track) state.mapStatus = !writeRecord("trip.v1", [req, state.stop]) && "Save failed";
     state.mapPending = false;
     state.mapTop = targetTop === undefined ? 0 : Math.max(0, targetTop - resp.start);
     draw();
@@ -2132,12 +2157,17 @@ new Button({
     if (type === "up") state.upHeld = true;
     if (state.backHeld && state.upHeld && (state.mode !== MODE_MAP || (state.mapReq && state.mapReq.track))) {
       state.chordFired = true;
-      if (state.mode === MODE_MAP && !writeRecord("trip.v1", [state.mapReq, state.stop])) {
-        state.mapStatus = "Trip not saved";
-        draw();
+      if (state.upTimer) { Timer.clear(state.upTimer); state.upTimer = null; }
+      if (state.mode === MODE_MAP && state.mapReq && state.mapReq.track) {
+        Timer.set(() => {
+          if (writeRecord("trip.v1", [state.mapReq, state.stop])) watch.exit();
+          else {
+            state.mapStatus = "Trip not saved";
+            draw();
+          }
+        }, 0);
         return;
       }
-      if (state.upTimer) { Timer.clear(state.upTimer); state.upTimer = null; }
       watch.exit();
       return;
     }
@@ -2257,9 +2287,7 @@ function refreshCurrent() {
 // Re-run the fetch when the phone-side settings change (e.g. the user enabled
 // another agency or entered an API key) — on either screen now, so a settings
 // change while viewing arrivals isn't ignored.
-protocol.onSettingsChanged = () => {
-  refreshCurrent();
-};
+protocol.onSettingsChanged = () => Timer.set(refreshCurrent, 0);
 
 // Re-fetch when the phone link is (re)established. A mid-session Bluetooth
 // reconnect otherwise left the running app showing stale data until it was
@@ -2283,50 +2311,7 @@ watch.addEventListener("connected", () => {
   else if (state.rows.length && !state.paginated) refreshCurrent();
 });
 
-state.status = watch.connected.app ? "Connecting…" : "Waiting for phone…";
-
-// Open on the stop you pinned, if there is one. This is the whole point of
-// keeping a copy here: the record is read before anything has been asked of
-// the phone, so the first frame shows real minutes even with the phone dead,
-// Bluetooth off, or pkjs still starting. The times are absolute, so they are
-// as correct now as they were when they were written — tickArrivals derives
-// the display from (whenMs - now) and drops the ones that have gone.
-//
-// Read exactly here, once, while the arena is emptiest and a JSON.parse is at
-// its cheapest (playbook §B). The blob is a few hundred bytes against the
-// 1.2–1.6 KB of free chunk a rows response needs.
-// The last list this watch saw, restored before the phone is asked anything.
-// With Bluetooth off the phone cannot answer at all, so without this the list
-// screen was simply empty — the pinned stop was remembered and nothing else.
-{
-  const trip = readRecord("trip.v1");
-  const pin = trip ? null : loadPin();
-  if (trip && trip[0] && trip[0].track && trip[1]) {
-    state.mode = MODE_MAP;
-    state.mapReq = state.mapRouteReq = trip[0];
-    state.mapReq.pick = 0;
-    state.mapParent = MODE_ARRIVALS;
-    state.stop = trip[1];
-    state.refreshTimer = Timer.repeat(refreshJourney, 30000);
-  } else if (pin && pin.arrivals.length) {
-    state.mode = MODE_ARRIVALS;
-    state.stop = pin.stop;
-    restorePinArrivals(pin, true);
-    state.refreshTimer = Timer.repeat(fetchArrivals, 60000);
-  } else restoreSavedRows();
-}
-draw();
-
-// Clock: tick the bottom-right time once a MINUTE via a Timer, aligned to the
-// wall-clock boundary — not a per-second "secondchange" listener. A per-second
-// wakeup churns the tiny heap every second for a display that only changes
-// once a minute (playbook §B). Timer.set lands on the next minute boundary,
-// then Timer.repeat holds the 60 s cadence.
-updateClock(); // paint immediately
-Timer.set(() => {
-  updateClock();
-  Timer.repeat(updateClock, 60000);
-}, 60000 - (Date.now() % 60000));
+Timer.set(updateClock, 0);
 
 // The first nearby fetch is driven by the phone: pkjs sends a
 // SettingsChanged ping from its "ready" handler (see src/pkjs/index.js),

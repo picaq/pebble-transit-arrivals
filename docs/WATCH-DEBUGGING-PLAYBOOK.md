@@ -22,6 +22,7 @@ change — that’s how it stays trustworthy.
 | `fxMapArchive failed (in ArchivePebbleResource)` | Check the archive and temporary native allocation budget before app initialization. See §B, Journey tracking startup. |
 | Blank white/grey screen after a *successful* build+install | Uncaught exception during module evaluation (usually an invalid Poco font pair). **Not** a rendering bug. | §A |
 | `Alloy: Fatal Error / memory full` on the watch | XS allocator failure. Often **fragmentation from allocation churn**, not a leak, and not exhaustion. | §B |
+| `Alloy: Fatal Error / JavaScript stack overflow` | JavaScript stack exhaustion; separate from an XS allocation abort. Capture the exact screen and call path before changing heap pools. | §B |
 | `pebble ping`/`install`/`logs` hang, then `TimeoutError` on `fetch_watch_info` | Environment/toolchain problem. **Never app code.** Do not touch the source. | §C |
 | Crash appears “after a while” / “sometimes” / “on some stops” | Unpinned repro. Pin it down (§D step 1) before anything else. | §D |
 
@@ -748,6 +749,32 @@ San Francisco, the physical watch reported 2824 B native free,
 the colored lines and station labels. Larger color maps must retain this
 per-layer response and rendering discipline.
 
+### Journey exit JavaScript stack overflow (2027-01-01)
+
+The watch displayed `Alloy: Fatal Error / JavaScript stack overflow` after
+Up+Back on a pinned, tracked BART Blue Line linear map. The user then could
+not reopen the app without seeing the error. This wording is not the `memory
+full` allocator abort and does not prove that the configured XS stack pool
+was exhausted.
+
+The captured log attempts do **not** contain the overflow or a JS traceback.
+The first log ends when the WatchVersion WebSocket disconnects; the second
+reports connection refused. A later capture reports the AppMessage inbox
+using 8,200 B and the phone bridge initializing, but has no watch failure
+marker. Do not treat those transport results or the inbox warning as the
+overflow call site.
+
+The first targeted code change defers persisted-state restoration until the
+first timer callback, and defers the phone-settings refresh through a timer
+as well. A tracked trip is checkpointed after each completed map response,
+so the Up+Back button callback only exits. This removes JSON storage work
+from module evaluation and the exit-button stack. Luna installed a 40,174 B
+candidate on 2027-01-01; it launched and resumed a saved BART Green N map,
+not the reported Blue Line. Across 58 samples, logs had no failure marker;
+stack peaked at 3,968/5,120 B and slots at 38,048/38,896 B. This verifies
+startup and map restoration only, not the reported route or Up+Back exit.
+The follow-up stop-list correction checks recent per-stop live arrivals and refreshes the list after leaving a populated arrivals page; schedule-only predictions do not clear the dim state. The watch source archive remains 40,200 B after the phone-only ETA suffix, 25 B over the 40,175 B hardware-tested reference. The ETA uses the existing agency-wide feed and cached per-stop response, with no added API calls. Luna installed that candidate as normal Transit Minute after installing clean `main` as Transit Minute OLD. The valid list screenshot shows Powell at 2 min, Metro Van Ness at 2 min, and Montgomery at 3 min; 4th St & Market remains dim without an ETA. A 1,491 B rows response and 70 instrumentation samples show no startup or crash marker. Sampled minimum slot headroom is 640 B and chunk headroom 1,412 B; these are not high-water/safety proof. A blank follow-up capture was followed by a Sleep notification, so it does not establish an app failure. The user still needs to repeat the exit/relaunch from the intended Blue Line map. If it recurs, capture the exact instrumentation window; do not change VM pool sizes based on this screenshot alone.
+
 ---
 
 ## §C — Tooling hangs: `fetch_watch_info` TimeoutError
@@ -840,6 +867,15 @@ Since watch `console.log` is invisible:
   minimum free native/chunk/slot/stack bytes, maximum sampled use, and line
   numbers for known startup/runtime failure markers. It does not reconstruct
   the failing allocation peak or certify a build as safe.
+- **Device evidence review for this repository.** The user requests that
+  screenshots and log captures be inspected by 6 Luna at xhigh, ultra, or max
+  reasoning effort (use the highest available setting). Do not have another
+  model interpret watch screens or parse hardware logs. Sol is reserved for
+  decisions Luna cannot make directly and complex implementation work. Luna
+  low may invoke a screenshot tool to capture and attach an image to the
+  chat or save it under ignored PR assets; do not commit screenshots. If the
+  requested Luna tier is unavailable, report that verification is blocked
+  and keep source-level conclusions separate from device evidence.
 - **localStorage crash markers (find the crash site).** Write a phase
   marker (`localStorage.setItem("diag", "resp 14 stops")`) before each
   step of the suspect path; after the crash, install a tiny reader build
